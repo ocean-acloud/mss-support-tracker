@@ -1,0 +1,823 @@
+import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
+import { promises as fs } from 'node:fs'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import path from 'node:path'
+import * as XLSX from 'xlsx'
+
+export interface SharedSupportRecord {
+  id: string
+  serviceType?: string
+  category: string
+  subCategory?: string
+  taskDescription: string
+  itemApplication: string
+  engineer: string
+  minutes: number
+  remainderSeconds?: number
+  ticketNo: string
+  ticketUrl?: string
+  timerStartedAt: number | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface SharedReportPayload {
+  id: string
+  clientName: string
+  reportPeriod: string
+  title: string
+  records: SharedSupportRecord[] | unknown[]
+  updatedAt: string
+}
+
+export interface ShareRecord {
+  reportId: string
+  token: string
+  revoked: boolean
+  version: number
+  report: SharedReportPayload
+  updatedAt: string
+  passcodeHash?: string
+  sessionSecret: string
+}
+
+interface PasscodeAttemptRecord {
+  failures: number
+  lockedUntil: number
+}
+
+interface LocalStoreFile {
+  reports: Record<string, ShareRecord>
+  tokens: Record<string, string>
+  passcodeAttempts?: Record<string, PasscodeAttemptRecord>
+  localTeamsWebhookUrl?: string
+  localFolderPath?: string
+}
+
+const LOCAL_STORE_PATH = path.resolve(process.cwd(), '.mss-local-share.json')
+export const SHARE_AUTH_COOKIE = 'mss_share_auth'
+const MAX_PASSCODE_ATTEMPTS = 5
+const PASSCODE_LOCKOUT_MS = 5 * 60 * 1000
+const RATE_LIMIT_WINDOW_MS = 60 * 1000
+const RATE_LIMIT_MAX_REQUESTS = 60
+
+// Lightweight in-memory rate limit bucket per client IP to protect Redis quota from bursts
+const ipRateBuckets = new Map<string, { count: number; resetAt: number }>()
+
+export function resetRateLimitersForTest(): void {
+  ipRateBuckets.clear()
+}
+
+export function getClientIp(req: IncomingMessage): string {
+  const xff = req.headers['x-forwarded-for']
+  const raw = Array.isArray(xff) ? xff[0] : xff
+  if (raw && raw.trim()) {
+    return raw.split(',')[0].trim()
+  }
+  return req.socket?.remoteAddress || 'unknown'
+}
+
+export function checkIpRateLimit(
+  req: IncomingMessage,
+  nowMs: number = Date.now(),
+): { allowed: boolean; retryAfterSeconds: number } {
+  const ip = getClientIp(req)
+  const existing = ipRateBuckets.get(ip)
+  if (!existing || nowMs >= existing.resetAt) {
+    ipRateBuckets.set(ip, { count: 1, resetAt: nowMs + RATE_LIMIT_WINDOW_MS })
+    return { allowed: true, retryAfterSeconds: 0 }
+  }
+  existing.count += 1
+  if (existing.count > RATE_LIMIT_MAX_REQUESTS) {
+    const retryAfterSeconds = Math.max(1, Math.ceil((existing.resetAt - nowMs) / 1000))
+    return { allowed: false, retryAfterSeconds }
+  }
+  return { allowed: true, retryAfterSeconds: 0 }
+}
+
+function getUpstashConfig(): { url: string; token: string } | null {
+  const url = process.env.UPSTASH_REDIS_REST_URL?.trim()
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim()
+  if (url && token) {
+    return { url: url.replace(/\/+$/, ''), token }
+  }
+  return null
+}
+
+async function upstashCommand(args: Array<string | number>): Promise<unknown> {
+  const cfg = getUpstashConfig()
+  if (!cfg) throw new Error('Upstash Redis not configured.')
+  const res = await fetch(cfg.url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(args),
+  })
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw new Error(`Redis error HTTP ${res.status}: ${text.slice(0, 120)}`)
+  }
+  const data = (await res.json()) as { result?: unknown }
+  return data.result ?? null
+}
+
+async function readLocalStore(): Promise<LocalStoreFile> {
+  try {
+    const raw = await fs.readFile(LOCAL_STORE_PATH, 'utf8')
+    const parsed = JSON.parse(raw) as Partial<LocalStoreFile>
+    return {
+      reports: parsed.reports ?? {},
+      tokens: parsed.tokens ?? {},
+      passcodeAttempts: parsed.passcodeAttempts ?? {},
+      localTeamsWebhookUrl: parsed.localTeamsWebhookUrl,
+      localFolderPath: parsed.localFolderPath,
+    }
+  } catch {
+    return { reports: {}, tokens: {}, passcodeAttempts: {} }
+  }
+}
+
+async function writeLocalStore(store: LocalStoreFile): Promise<void> {
+  await fs.writeFile(LOCAL_STORE_PATH, JSON.stringify(store, null, 2), 'utf8')
+}
+
+export function generateShareToken(): string {
+  return `tk_${randomBytes(18).toString('base64url')}`
+}
+
+export function generateSessionSecret(): string {
+  return randomBytes(24).toString('base64url')
+}
+
+export function hashPasscode(passcode: string): string {
+  const salt = randomBytes(16).toString('hex')
+  const derived = scryptSync(passcode, salt, 32).toString('hex')
+  return `${salt}:${derived}`
+}
+
+export function verifyPasscode(passcode: string, storedHash: string): boolean {
+  const parts = storedHash.split(':')
+  if (parts.length !== 2) return false
+  const [salt, expectedHex] = parts
+  if (!salt || !expectedHex) return false
+  try {
+    const expectedBuf = Buffer.from(expectedHex, 'hex')
+    const actualBuf = scryptSync(passcode, salt, 32)
+    if (expectedBuf.length !== actualBuf.length) return false
+    return timingSafeEqual(expectedBuf, actualBuf)
+  } catch {
+    return false
+  }
+}
+
+export function signShareAuthCookie(record: ShareRecord): string {
+  const secret = record.sessionSecret || record.token
+  return createHmac('sha256', secret).update(record.token).digest('base64url')
+}
+
+export function parseCookies(req: IncomingMessage): Record<string, string> {
+  const header = req.headers.cookie
+  if (!header) return {}
+  const result: Record<string, string> = {}
+  for (const part of header.split(';')) {
+    const eqIdx = part.indexOf('=')
+    if (eqIdx <= 0) continue
+    const key = part.slice(0, eqIdx).trim()
+    const val = part.slice(eqIdx + 1).trim()
+    if (key) {
+      try {
+        result[key] = decodeURIComponent(val)
+      } catch {
+        result[key] = val
+      }
+    }
+  }
+  return result
+}
+
+function parseAuthCookieEntries(raw: string | undefined): Array<{ token: string; sig: string }> {
+  if (!raw) return []
+  const entries: Array<{ token: string; sig: string }> = []
+  for (const part of raw.split('~')) {
+    const dotIdx = part.indexOf('.')
+    if (dotIdx <= 0) continue
+    const token = part.slice(0, dotIdx).trim()
+    const sig = part.slice(dotIdx + 1).trim()
+    if (token && sig) {
+      entries.push({ token, sig })
+    }
+  }
+  return entries
+}
+
+export function verifyShareAuthCookie(req: IncomingMessage, record: ShareRecord): boolean {
+  if (!record.passcodeHash) return true
+  const cookies = parseCookies(req)
+  const provided = cookies[SHARE_AUTH_COOKIE]
+  if (!provided) return false
+
+  let candidateSig = ''
+  if (provided.includes('.')) {
+    const entry = parseAuthCookieEntries(provided).find((e) => e.token === record.token)
+    if (!entry) return false
+    candidateSig = entry.sig
+  } else {
+    // Backward-compatible single-signature format
+    candidateSig = provided
+  }
+
+  const expected = signShareAuthCookie(record)
+  const a = Buffer.from(candidateSig, 'utf8')
+  const b = Buffer.from(expected, 'utf8')
+  if (a.length !== b.length) return false
+  return timingSafeEqual(a, b)
+}
+
+function isHttpsRequest(req: IncomingMessage): boolean {
+  const proto = req.headers['x-forwarded-proto']
+  if (typeof proto === 'string' && proto.split(',')[0].trim().toLowerCase() === 'https') {
+    return true
+  }
+  return Boolean((req.socket as { encrypted?: boolean } | undefined)?.encrypted)
+}
+
+export function setShareAuthCookie(req: IncomingMessage, res: ServerResponse, record: ShareRecord): void {
+  const cookies = parseCookies(req)
+  const existing = parseAuthCookieEntries(cookies[SHARE_AUTH_COOKIE]).filter(
+    (entry) => entry.token !== record.token,
+  )
+  existing.push({ token: record.token, sig: signShareAuthCookie(record) })
+  const trimmed = existing.slice(-15)
+  const cookieVal = trimmed.map((e) => `${e.token}.${e.sig}`).join('~')
+  const parts = [
+    `${SHARE_AUTH_COOKIE}=${encodeURIComponent(cookieVal)}`,
+    'Path=/api/share',
+    'HttpOnly',
+    'SameSite=Strict',
+    'Max-Age=315360000',
+  ]
+  if (isHttpsRequest(req)) {
+    parts.push('Secure')
+  }
+  res.setHeader('Set-Cookie', parts.join('; '))
+}
+
+export function clearShareAuthCookie(req: IncomingMessage, res: ServerResponse): void {
+  const parts = [
+    `${SHARE_AUTH_COOKIE}=`,
+    'Path=/api/share',
+    'HttpOnly',
+    'SameSite=Strict',
+    'Max-Age=0',
+  ]
+  if (isHttpsRequest(req)) {
+    parts.push('Secure')
+  }
+  res.setHeader('Set-Cookie', parts.join('; '))
+}
+
+function attemptKey(token: string, ip: string): string {
+  return `${token}:${ip}`
+}
+
+export async function getPasscodeLockStatus(
+  token: string,
+  ip: string,
+  nowMs: number = Date.now(),
+): Promise<{ locked: boolean; retryAfterSeconds: number; failures: number }> {
+  const key = attemptKey(token, ip)
+  let rec: PasscodeAttemptRecord | null = null
+
+  if (getUpstashConfig()) {
+    const raw = await upstashCommand(['GET', `mss:attempts:${key}`])
+    if (typeof raw === 'string' && raw) {
+      rec = JSON.parse(raw) as PasscodeAttemptRecord
+    }
+  } else {
+    const local = await readLocalStore()
+    rec = local.passcodeAttempts?.[key] ?? null
+  }
+
+  if (!rec) return { locked: false, retryAfterSeconds: 0, failures: 0 }
+  if (rec.lockedUntil > nowMs) {
+    return {
+      locked: true,
+      retryAfterSeconds: Math.max(1, Math.ceil((rec.lockedUntil - nowMs) / 1000)),
+      failures: rec.failures,
+    }
+  }
+  return { locked: false, retryAfterSeconds: 0, failures: rec.failures }
+}
+
+export async function recordPasscodeFailure(
+  token: string,
+  ip: string,
+  nowMs: number = Date.now(),
+): Promise<{ locked: boolean; remainingAttempts: number; retryAfterSeconds: number }> {
+  const key = attemptKey(token, ip)
+  const current = await getPasscodeLockStatus(token, ip, nowMs)
+  const nextFailures = current.failures >= MAX_PASSCODE_ATTEMPTS ? 1 : current.failures + 1
+  const locked = nextFailures >= MAX_PASSCODE_ATTEMPTS
+  const nextRecord: PasscodeAttemptRecord = {
+    failures: nextFailures,
+    lockedUntil: locked ? nowMs + PASSCODE_LOCKOUT_MS : 0,
+  }
+
+  if (getUpstashConfig()) {
+    await upstashCommand(['SET', `mss:attempts:${key}`, JSON.stringify(nextRecord), 'EX', 600])
+  } else {
+    const local = await readLocalStore()
+    local.passcodeAttempts = local.passcodeAttempts ?? {}
+    local.passcodeAttempts[key] = nextRecord
+    await writeLocalStore(local)
+  }
+
+  return {
+    locked,
+    remainingAttempts: Math.max(0, MAX_PASSCODE_ATTEMPTS - nextFailures),
+    retryAfterSeconds: locked ? Math.ceil(PASSCODE_LOCKOUT_MS / 1000) : 0,
+  }
+}
+
+export async function clearPasscodeFailures(token: string, ip: string): Promise<void> {
+  const key = attemptKey(token, ip)
+  if (getUpstashConfig()) {
+    await upstashCommand(['DEL', `mss:attempts:${key}`])
+    return
+  }
+  const local = await readLocalStore()
+  if (local.passcodeAttempts && key in local.passcodeAttempts) {
+    delete local.passcodeAttempts[key]
+    await writeLocalStore(local)
+  }
+}
+
+export async function getShareRecordByReportId(reportId: string): Promise<ShareRecord | null> {
+  if (getUpstashConfig()) {
+    const raw = await upstashCommand(['GET', `mss:report:${reportId}`])
+    if (typeof raw !== 'string' || !raw) return null
+    return JSON.parse(raw) as ShareRecord
+  }
+  const local = await readLocalStore()
+  return local.reports[reportId] ?? null
+}
+
+export async function getShareRecordByToken(token: string): Promise<ShareRecord | null> {
+  if (!token) return null
+  if (getUpstashConfig()) {
+    const reportId = await upstashCommand(['GET', `mss:token:${token}`])
+    if (typeof reportId !== 'string' || !reportId) return null
+    const record = await getShareRecordByReportId(reportId)
+    if (!record || record.revoked || record.token !== token) return null
+    return record
+  }
+  const local = await readLocalStore()
+  const reportId = local.tokens[token]
+  if (!reportId) return null
+  const record = local.reports[reportId]
+  if (!record || record.revoked || record.token !== token) return null
+  return record
+}
+
+export async function saveShareRecord(record: ShareRecord, previousToken?: string): Promise<void> {
+  if (getUpstashConfig()) {
+    if (previousToken && previousToken !== record.token) {
+      await upstashCommand(['DEL', `mss:token:${previousToken}`])
+    }
+    await upstashCommand(['SET', `mss:report:${record.reportId}`, JSON.stringify(record)])
+    if (!record.revoked && record.token) {
+      await upstashCommand(['SET', `mss:token:${record.token}`, record.reportId])
+    } else if (record.token) {
+      await upstashCommand(['DEL', `mss:token:${record.token}`])
+    }
+    return
+  }
+
+  const local = await readLocalStore()
+  if (previousToken && previousToken !== record.token) {
+    delete local.tokens[previousToken]
+  }
+  local.reports[record.reportId] = record
+  if (!record.revoked && record.token) {
+    local.tokens[record.token] = record.reportId
+  } else if (record.token) {
+    delete local.tokens[record.token]
+  }
+  await writeLocalStore(local)
+}
+
+export async function getServerTeamsWebhook(): Promise<{ url: string; folderPath: string } | null> {
+  const envUrl = process.env.TEAMS_WEBHOOK_URL?.trim()
+  const envFolder = process.env.ONEDRIVE_FOLDER_PATH?.trim() || '/MSS-Reports'
+  if (envUrl) {
+    return { url: envUrl, folderPath: envFolder }
+  }
+  if (!getUpstashConfig()) {
+    const local = await readLocalStore()
+    if (local.localTeamsWebhookUrl?.trim()) {
+      return {
+        url: local.localTeamsWebhookUrl.trim(),
+        folderPath: local.localFolderPath?.trim() || '/MSS-Reports',
+      }
+    }
+  }
+  return null
+}
+
+export async function setLocalServerTeamsWebhook(url: string, folderPath?: string): Promise<void> {
+  const local = await readLocalStore()
+  local.localTeamsWebhookUrl = url.trim()
+  if (folderPath !== undefined) {
+    local.localFolderPath = folderPath.trim() || '/MSS-Reports'
+  }
+  await writeLocalStore(local)
+}
+
+export async function triggerHiddenTeamsWebhook(params: {
+  report: SharedReportPayload
+  fileName: string
+  excelBase64: string
+  totalTime: string
+}): Promise<{ synced: boolean; message?: string }> {
+  const webhook = await getServerTeamsWebhook()
+  if (!webhook) {
+    return { synced: false, message: 'Server Teams Webhook not configured.' }
+  }
+
+  const payload = {
+    type: 'message',
+    attachments: [
+      {
+        contentType: 'application/vnd.microsoft.card.adaptive',
+        contentUrl: null,
+        content: {
+          $schema: 'http://adaptivecards.io/schemas/adaptive-card.json',
+          type: 'AdaptiveCard',
+          version: '1.4',
+          body: [
+            {
+              type: 'TextBlock',
+              text: 'MSS Support Report Updated (Shared Sync)',
+              weight: 'Bolder',
+              size: 'Medium',
+            },
+            {
+              type: 'FactSet',
+              facts: [
+                { title: 'Client', value: params.report.clientName || 'Untitled' },
+                { title: 'Period', value: params.report.reportPeriod },
+                { title: 'Total Time', value: params.totalTime },
+                { title: 'Records', value: String(params.report.records.length) },
+                { title: 'File Name', value: params.fileName },
+                { title: 'Target Folder', value: webhook.folderPath },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+    fileName: params.fileName,
+    folderPath: webhook.folderPath,
+    contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    contentBase64: params.excelBase64,
+    metadata: {
+      clientName: params.report.clientName,
+      reportPeriod: params.report.reportPeriod,
+      recordCount: params.report.records.length,
+      totalTime: params.totalTime,
+      uploadedAt: new Date().toISOString(),
+    },
+  }
+
+  const res = await fetch(webhook.url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw new Error(`Hidden Teams webhook returned HTTP ${res.status}${text ? `: ${text.slice(0, 120)}` : ''}`)
+  }
+
+  return {
+    synced: true,
+    message: `Auto-synced ${params.fileName} to OneDrive (${webhook.folderPath}).`,
+  }
+}
+
+export async function readJsonBody<T = Record<string, unknown>>(req: IncomingMessage): Promise<T> {
+  const existingBody = (req as IncomingMessage & { body?: unknown }).body
+  if (existingBody && typeof existingBody === 'object') {
+    return existingBody as T
+  }
+
+  const chunks: Buffer[] = []
+  for await (const chunk of req) {
+    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk)
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim()
+  if (!raw) return {} as T
+  return JSON.parse(raw) as T
+}
+
+export function sendJson(res: ServerResponse, statusCode: number, body: unknown): void {
+  res.statusCode = statusCode
+  res.setHeader('Content-Type', 'application/json; charset=utf-8')
+  res.setHeader('Cache-Control', 'no-store')
+  res.setHeader('Referrer-Policy', 'no-referrer')
+  res.end(JSON.stringify(body))
+}
+
+const SERVER_REPORT_COLUMNS = [
+  'No.',
+  'Service Type',
+  'Category',
+  'Sub-Category',
+  'Task Description',
+  'Item / Application',
+  'Engineer',
+  'Time Spent (h:mm)',
+  'Ticket No',
+] as const
+
+function sanitizeServerFilenameSegment(raw: string): string {
+  return (
+    raw
+      .trim()
+      .replace(/[<>:"/\\|?*\x00-\x1F]/g, '')
+      .replace(/\s+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '') || 'Report'
+  )
+}
+
+function formatServerMinutes(totalMinutes: number): string {
+  const safe = Number.isFinite(totalMinutes) ? Math.max(0, Math.round(totalMinutes)) : 0
+  const h = Math.floor(safe / 60)
+  const m = safe % 60
+  return `${h}:${String(m).padStart(2, '0')}`
+}
+
+function normalizeServerRecord(raw: unknown): SharedSupportRecord | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  if (typeof r.id !== 'string' || !r.id.trim()) return null
+  return {
+    id: r.id,
+    serviceType: typeof r.serviceType === 'string' ? r.serviceType : '',
+    category: typeof r.category === 'string' ? r.category : '',
+    subCategory: typeof r.subCategory === 'string' ? r.subCategory : '',
+    taskDescription: typeof r.taskDescription === 'string' ? r.taskDescription : '',
+    itemApplication: typeof r.itemApplication === 'string' ? r.itemApplication : '',
+    engineer: typeof r.engineer === 'string' ? r.engineer : '',
+    minutes: typeof r.minutes === 'number' && Number.isFinite(r.minutes) ? Math.max(0, Math.round(r.minutes)) : 0,
+    remainderSeconds:
+      typeof r.remainderSeconds === 'number' && Number.isFinite(r.remainderSeconds)
+        ? Math.max(0, Math.floor(r.remainderSeconds))
+        : 0,
+    ticketNo: typeof r.ticketNo === 'string' ? r.ticketNo : '',
+    ticketUrl: typeof r.ticketUrl === 'string' ? r.ticketUrl : undefined,
+    timerStartedAt:
+      typeof r.timerStartedAt === 'number' && Number.isFinite(r.timerStartedAt)
+        ? r.timerStartedAt
+        : null,
+    createdAt: typeof r.createdAt === 'string' ? r.createdAt : '',
+    updatedAt: typeof r.updatedAt === 'string' ? r.updatedAt : '',
+  }
+}
+
+export function buildServerReportExcel(
+  report: SharedReportPayload,
+  prefix = 'MSS-Report',
+): { fileName: string; excelBase64: string; totalTime: string } {
+  const records = (Array.isArray(report.records) ? report.records : [])
+    .map(normalizeServerRecord)
+    .filter((r): r is SharedSupportRecord => r !== null)
+
+  const headerRow: string[] = [...SERVER_REPORT_COLUMNS]
+  const dataRows: Array<Array<string | number>> = records.map((rec, idx) => [
+    idx + 1,
+    rec.serviceType || '',
+    rec.category,
+    rec.subCategory || '',
+    rec.taskDescription,
+    rec.itemApplication,
+    rec.engineer,
+    formatServerMinutes(rec.minutes),
+    rec.ticketNo,
+  ])
+
+  const totalMinutes = records.reduce((acc, rec) => acc + rec.minutes, 0)
+  const totalTime = formatServerMinutes(totalMinutes)
+  const totalRow: Array<string | number> = ['', '', '', '', '', '', 'Total', totalTime, '']
+
+  const sheetData = [headerRow, ...dataRows, totalRow]
+  const worksheet = XLSX.utils.aoa_to_sheet(sheetData)
+
+  const ticketColIndex = SERVER_REPORT_COLUMNS.indexOf('Ticket No')
+  if (ticketColIndex >= 0) {
+    records.forEach((rec, idx) => {
+      const url = (rec.ticketUrl ?? '').trim()
+      if (!/^https?:\/\//i.test(url)) return
+      const addr = XLSX.utils.encode_cell({ r: idx + 1, c: ticketColIndex })
+      const cell = worksheet[addr] as XLSX.CellObject | undefined
+      if (cell) {
+        cell.l = { Target: url, Tooltip: `Open ${rec.ticketNo} in Jira` }
+      }
+    })
+  }
+
+  const widths: Array<{ wch: number }> = []
+  for (let col = 0; col < SERVER_REPORT_COLUMNS.length; col++) {
+    let maxLen = 6
+    for (const row of sheetData) {
+      const val = row[col]
+      if (val === undefined || val === null) continue
+      for (const line of String(val).split(/\r?\n/)) {
+        if (line.length > maxLen) maxLen = line.length
+      }
+    }
+    widths.push({ wch: Math.min(120, Math.max(8, maxLen + 4)) })
+  }
+  worksheet['!cols'] = widths
+
+  const workbook = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Support Report')
+  const excelBase64 = XLSX.write(workbook, { bookType: 'xlsx', type: 'base64' }) as string
+
+  const safePrefix = sanitizeServerFilenameSegment(prefix)
+  const safeClient = sanitizeServerFilenameSegment(report.clientName || 'Report')
+  const safePeriod = sanitizeServerFilenameSegment(report.reportPeriod || 'Current')
+  return {
+    fileName: `${safePrefix}_${safeClient}_${safePeriod}.xlsx`,
+    excelBase64,
+    totalTime,
+  }
+}
+
+const SCALAR_RECORD_FIELDS = [
+  'serviceType',
+  'category',
+  'subCategory',
+  'taskDescription',
+  'itemApplication',
+  'engineer',
+  'ticketNo',
+  'ticketUrl',
+] as const
+
+function mergeTwoRecords(
+  serverRec: SharedSupportRecord,
+  incomingRec: SharedSupportRecord,
+  baseRec?: SharedSupportRecord,
+): SharedSupportRecord {
+  const incomingIsNewer = (incomingRec.updatedAt || '') >= (serverRec.updatedAt || '')
+  const merged: SharedSupportRecord = {
+    ...serverRec,
+    id: serverRec.id,
+    createdAt: serverRec.createdAt || incomingRec.createdAt,
+  }
+
+  for (const field of SCALAR_RECORD_FIELDS) {
+    const sVal = serverRec[field] ?? ''
+    const iVal = incomingRec[field] ?? ''
+    if (baseRec) {
+      const bVal = baseRec[field] ?? ''
+      const clientChanged = iVal !== bVal
+      const serverChanged = sVal !== bVal
+      if (clientChanged && !serverChanged) {
+        merged[field] = iVal
+      } else if (!clientChanged && serverChanged) {
+        merged[field] = sVal
+      } else if (clientChanged && serverChanged) {
+        merged[field] = incomingIsNewer ? iVal : sVal
+      } else {
+        merged[field] = sVal
+      }
+    } else {
+      merged[field] = incomingIsNewer ? iVal : sVal
+    }
+  }
+
+  // Merge time fields atomically
+  const sTimeSig = `${serverRec.minutes}:${serverRec.remainderSeconds ?? 0}:${serverRec.timerStartedAt ?? ''}`
+  const iTimeSig = `${incomingRec.minutes}:${incomingRec.remainderSeconds ?? 0}:${incomingRec.timerStartedAt ?? ''}`
+  if (baseRec) {
+    const bTimeSig = `${baseRec.minutes}:${baseRec.remainderSeconds ?? 0}:${baseRec.timerStartedAt ?? ''}`
+    const clientTimeChanged = iTimeSig !== bTimeSig
+    const serverTimeChanged = sTimeSig !== bTimeSig
+    if (clientTimeChanged && !serverTimeChanged) {
+      merged.minutes = incomingRec.minutes
+      merged.remainderSeconds = incomingRec.remainderSeconds ?? 0
+      merged.timerStartedAt = incomingRec.timerStartedAt
+    } else if (!clientTimeChanged && serverTimeChanged) {
+      merged.minutes = serverRec.minutes
+      merged.remainderSeconds = serverRec.remainderSeconds ?? 0
+      merged.timerStartedAt = serverRec.timerStartedAt
+    } else if (clientTimeChanged && serverTimeChanged) {
+      const winner = incomingIsNewer ? incomingRec : serverRec
+      merged.minutes = winner.minutes
+      merged.remainderSeconds = winner.remainderSeconds ?? 0
+      merged.timerStartedAt = winner.timerStartedAt
+    }
+  } else {
+    const winner = incomingIsNewer ? incomingRec : serverRec
+    merged.minutes = winner.minutes
+    merged.remainderSeconds = winner.remainderSeconds ?? 0
+    merged.timerStartedAt = winner.timerStartedAt
+  }
+
+  merged.updatedAt = incomingIsNewer
+    ? incomingRec.updatedAt || serverRec.updatedAt
+    : serverRec.updatedAt || incomingRec.updatedAt
+
+  return merged
+}
+
+export function mergeSharedReports(params: {
+  serverReport: SharedReportPayload
+  incomingReport: SharedReportPayload
+  baseRecords?: unknown[]
+  deletedRecordIds?: string[]
+  nowIso?: string
+}): SharedReportPayload {
+  const serverRecs = (Array.isArray(params.serverReport.records) ? params.serverReport.records : [])
+    .map(normalizeServerRecord)
+    .filter((r): r is SharedSupportRecord => r !== null)
+  const incomingRecs = (Array.isArray(params.incomingReport.records) ? params.incomingReport.records : [])
+    .map(normalizeServerRecord)
+    .filter((r): r is SharedSupportRecord => r !== null)
+  const baseRecs = (Array.isArray(params.baseRecords) ? params.baseRecords : [])
+    .map(normalizeServerRecord)
+    .filter((r): r is SharedSupportRecord => r !== null)
+
+  const serverById = new Map(serverRecs.map((r) => [r.id, r]))
+  const incomingById = new Map(incomingRecs.map((r) => [r.id, r]))
+  const baseById = new Map(baseRecs.map((r) => [r.id, r]))
+  const deletedSet = new Set(params.deletedRecordIds ?? [])
+
+  const mergedRecords: SharedSupportRecord[] = []
+  const ticketToIndex = new Map<string, number>()
+
+  const pushRecord = (rec: SharedSupportRecord) => {
+    const idx = mergedRecords.length
+    mergedRecords.push(rec)
+    const ticketKey = rec.ticketNo.trim().toUpperCase()
+    if (ticketKey) ticketToIndex.set(ticketKey, idx)
+  }
+
+  for (const sRec of serverRecs) {
+    if (deletedSet.has(sRec.id)) {
+      const bRec = baseById.get(sRec.id)
+      const modifiedOnServer = Boolean(bRec && sRec.updatedAt !== bRec.updatedAt)
+      if (!modifiedOnServer) {
+        continue
+      }
+      pushRecord(sRec)
+      continue
+    }
+
+    const iRec = incomingById.get(sRec.id)
+    if (iRec) {
+      pushRecord(mergeTwoRecords(sRec, iRec, baseById.get(sRec.id)))
+    } else {
+      pushRecord(sRec)
+    }
+  }
+
+  for (const iRec of incomingRecs) {
+    if (serverById.has(iRec.id) || baseById.has(iRec.id)) continue
+    const ticketKey = iRec.ticketNo.trim().toUpperCase()
+    if (ticketKey && ticketToIndex.has(ticketKey)) {
+      const existingIdx = ticketToIndex.get(ticketKey)!
+      const existing = mergedRecords[existingIdx]
+      mergedRecords[existingIdx] = mergeTwoRecords(existing, { ...iRec, id: existing.id }, undefined)
+      continue
+    }
+    pushRecord(iRec)
+  }
+
+  return {
+    id: params.serverReport.id,
+    clientName: params.incomingReport.clientName?.trim() || params.serverReport.clientName,
+    reportPeriod: params.incomingReport.reportPeriod?.trim() || params.serverReport.reportPeriod,
+    title: params.incomingReport.title?.trim() || params.serverReport.title,
+    records: mergedRecords,
+    updatedAt: params.nowIso ?? new Date().toISOString(),
+  }
+}
+
+export function verifyOwnerAccess(req: IncomingMessage): boolean {
+  const expected = process.env.OWNER_SECRET?.trim()
+  if (!expected) return true
+  const rawHeader = req.headers['x-owner-key']
+  const provided = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader
+  if (!provided) return false
+  const a = Buffer.from(provided.trim(), 'utf8')
+  const b = Buffer.from(expected, 'utf8')
+  if (a.length !== b.length) return false
+  return timingSafeEqual(a, b)
+}

@@ -1,0 +1,165 @@
+import type { JiraDateRange, OneDriveConfig, ReportDocument, SupportRecord } from '../types/report'
+
+export const STORAGE_KEY = 'mss_support_tracking_v1'
+
+const VALID_DATE_RANGES = new Set<JiraDateRange>(['30d', '90d', '365d', 'all'])
+
+export interface PersistedAppState {
+  version: 1
+  activeReportId: string
+  selectedSpace: string
+  selectedCompany: string
+  jiraDateRange?: JiraDateRange
+  reports: ReportDocument[]
+  oneDriveConfig: OneDriveConfig
+}
+
+export function createDefaultOneDriveConfig(): OneDriveConfig {
+  return {
+    enabled: false,
+    flowUrl: '',
+    folderPath: '/MSS-Reports',
+    fileNamePrefix: 'MSS-Report',
+  }
+}
+
+export function createDefaultReport(now: Date = new Date()): ReportDocument {
+  const year = now.getFullYear()
+  const month = String(now.getMonth() + 1).padStart(2, '0')
+  const iso = now.toISOString()
+
+  return {
+    id: `report-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    clientName: '',
+    reportPeriod: `${year}-${month}`,
+    title: 'Monthly MSS Support Service Report',
+    records: [],
+    updatedAt: iso,
+  }
+}
+
+function isValidRecord(value: unknown): value is SupportRecord {
+  if (!value || typeof value !== 'object') return false
+  const rec = value as Record<string, unknown>
+  return (
+    typeof rec.id === 'string' &&
+    typeof rec.category === 'string' &&
+    typeof rec.taskDescription === 'string' &&
+    typeof rec.itemApplication === 'string' &&
+    typeof rec.engineer === 'string' &&
+    typeof rec.minutes === 'number' &&
+    Number.isFinite(rec.minutes) &&
+    typeof rec.ticketNo === 'string' &&
+    (rec.timerStartedAt === null || (typeof rec.timerStartedAt === 'number' && Number.isFinite(rec.timerStartedAt)))
+  )
+}
+
+function isValidReport(value: unknown): value is ReportDocument {
+  if (!value || typeof value !== 'object') return false
+  const rep = value as Record<string, unknown>
+  return (
+    typeof rep.id === 'string' &&
+    typeof rep.clientName === 'string' &&
+    typeof rep.reportPeriod === 'string' &&
+    typeof rep.title === 'string' &&
+    Array.isArray(rep.records) &&
+    rep.records.every(isValidRecord)
+  )
+}
+
+export function createFallbackPersistedState(): PersistedAppState {
+  const defaultReport = createDefaultReport()
+  return {
+    version: 1,
+    activeReportId: defaultReport.id,
+    selectedSpace: 'ALL',
+    selectedCompany: '',
+    jiraDateRange: '90d',
+    reports: [defaultReport],
+    oneDriveConfig: createDefaultOneDriveConfig(),
+  }
+}
+
+export function loadPersistedState(storage: Storage | undefined = globalThis.localStorage): PersistedAppState {
+  if (!storage) return createFallbackPersistedState()
+
+  try {
+    const raw = storage.getItem(STORAGE_KEY)
+    if (!raw) return createFallbackPersistedState()
+
+    const parsed = JSON.parse(raw) as Partial<PersistedAppState> | null
+    if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.reports)) {
+      return createFallbackPersistedState()
+    }
+
+    const validReports = parsed.reports.filter(isValidReport).map((rep) => ({
+      ...rep,
+      records: rep.records.map((rec) => ({
+        ...rec,
+        serviceType: typeof rec.serviceType === 'string' ? rec.serviceType : '',
+        subCategory: typeof rec.subCategory === 'string' ? rec.subCategory : '',
+      })),
+    }))
+    if (validReports.length === 0) {
+      return createFallbackPersistedState()
+    }
+
+    const activeExists = validReports.some((r) => r.id === parsed.activeReportId)
+    const activeReportId = activeExists && parsed.activeReportId ? parsed.activeReportId : validReports[0].id
+    const activeReport = validReports.find((r) => r.id === activeReportId)
+
+    const selectedSpace =
+      typeof parsed.selectedSpace === 'string' && parsed.selectedSpace.trim()
+        ? parsed.selectedSpace.trim()
+        : 'ALL'
+
+    const selectedCompany =
+      typeof parsed.selectedCompany === 'string'
+        ? parsed.selectedCompany.trim()
+        : activeReport?.clientName.trim() || ''
+
+    const jiraDateRange: JiraDateRange =
+      typeof parsed.jiraDateRange === 'string' &&
+      VALID_DATE_RANGES.has(parsed.jiraDateRange as JiraDateRange)
+        ? (parsed.jiraDateRange as JiraDateRange)
+        : '90d'
+
+    const defaultOD = createDefaultOneDriveConfig()
+    const rawOD = parsed.oneDriveConfig
+    const oneDriveConfig: OneDriveConfig =
+      rawOD && typeof rawOD === 'object'
+        ? {
+            enabled: Boolean(rawOD.enabled),
+            flowUrl: typeof rawOD.flowUrl === 'string' ? rawOD.flowUrl : defaultOD.flowUrl,
+            folderPath: typeof rawOD.folderPath === 'string' ? rawOD.folderPath : defaultOD.folderPath,
+            fileNamePrefix:
+              typeof rawOD.fileNamePrefix === 'string' ? rawOD.fileNamePrefix : defaultOD.fileNamePrefix,
+          }
+        : defaultOD
+
+    return {
+      version: 1,
+      activeReportId,
+      selectedSpace,
+      selectedCompany,
+      jiraDateRange,
+      reports: validReports,
+      oneDriveConfig,
+    }
+  } catch {
+    return createFallbackPersistedState()
+  }
+}
+
+export function savePersistedState(
+  state: PersistedAppState,
+  storage: Storage | undefined = globalThis.localStorage,
+): boolean {
+  if (!storage) return false
+  try {
+    storage.setItem(STORAGE_KEY, JSON.stringify(state))
+    return true
+  } catch {
+    return false
+  }
+}

@@ -1,0 +1,249 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import {
+  buildServerReportExcel,
+  checkIpRateLimit,
+  clearPasscodeFailures,
+  clearShareAuthCookie,
+  getClientIp,
+  getPasscodeLockStatus,
+  getServerTeamsWebhook,
+  getShareRecordByToken,
+  mergeSharedReports,
+  readJsonBody,
+  recordPasscodeFailure,
+  saveShareRecord,
+  sendJson,
+  setShareAuthCookie,
+  triggerHiddenTeamsWebhook,
+  verifyOwnerAccess,
+  verifyPasscode,
+  verifyShareAuthCookie,
+  type SharedReportPayload,
+} from '../_lib/shareStore.js'
+
+interface PutShareBody {
+  expectedVersion?: number
+  report?: SharedReportPayload
+  baseRecords?: unknown[]
+  deletedRecordIds?: string[]
+  fileName?: string
+  excelBase64?: string
+  totalTime?: string
+  skipOneDriveFlow?: boolean
+}
+
+interface PostAuthBody {
+  passcode?: string
+}
+
+function getQueryToken(req: IncomingMessage): string {
+  const url = new URL(req.url ?? '/', 'http://localhost')
+  return (url.searchParams.get('token') ?? '').trim()
+}
+
+export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  // Lightweight per-IP rate limiting before hitting Upstash Redis
+  const rate = checkIpRateLimit(req)
+  if (!rate.allowed) {
+    res.setHeader('Retry-After', String(rate.retryAfterSeconds))
+    sendJson(res, 429, {
+      error: `Too many requests. Try again in ${rate.retryAfterSeconds} seconds.`,
+    })
+    return
+  }
+
+  const token = getQueryToken(req)
+  if (!token) {
+    sendJson(res, 400, { error: 'Missing share token.' })
+    return
+  }
+
+  const record = await getShareRecordByToken(token)
+  if (!record) {
+    clearShareAuthCookie(req, res)
+    sendJson(res, 403, { error: 'This share link is invalid or has been revoked.' })
+    return
+  }
+
+  const webhook = await getServerTeamsWebhook()
+  const webhookConfigured = Boolean(webhook)
+  const hasPasscode = Boolean(record.passcodeHash)
+  const clientIp = getClientIp(req)
+
+  // POST /api/share?token=... verifies passcode & sets persistent HttpOnly; SameSite=Strict cookie
+  if (req.method === 'POST') {
+    let body: PostAuthBody
+    try {
+      body = await readJsonBody<PostAuthBody>(req)
+    } catch {
+      sendJson(res, 400, { error: 'Invalid JSON request body.' })
+      return
+    }
+
+    if (!record.passcodeHash) {
+      sendJson(res, 200, {
+        report: record.report,
+        version: record.version,
+        updatedAt: record.updatedAt,
+        webhookConfigured,
+        hasPasscode: false,
+      })
+      return
+    }
+
+    const lockStatus = await getPasscodeLockStatus(token, clientIp)
+    if (lockStatus.locked) {
+      res.setHeader('Retry-After', String(lockStatus.retryAfterSeconds))
+      sendJson(res, 429, {
+        error: `Too many failed passcode attempts. Try again in ${Math.ceil(lockStatus.retryAfterSeconds / 60)} minute(s).`,
+        passcodeRequired: true,
+      })
+      return
+    }
+
+    const candidate = typeof body.passcode === 'string' ? body.passcode : ''
+    if (!candidate || !verifyPasscode(candidate, record.passcodeHash)) {
+      const failure = await recordPasscodeFailure(token, clientIp)
+      if (failure.locked) {
+        res.setHeader('Retry-After', String(failure.retryAfterSeconds))
+        sendJson(res, 429, {
+          error: 'Too many failed passcode attempts. Locked for 5 minutes.',
+          passcodeRequired: true,
+        })
+        return
+      }
+      sendJson(res, 401, {
+        error: `Incorrect passcode (${failure.remainingAttempts} attempt${failure.remainingAttempts === 1 ? '' : 's'} remaining).`,
+        passcodeRequired: true,
+        remainingAttempts: failure.remainingAttempts,
+      })
+      return
+    }
+
+    await clearPasscodeFailures(token, clientIp)
+    setShareAuthCookie(req, res, record)
+    sendJson(res, 200, {
+      report: record.report,
+      version: record.version,
+      updatedAt: record.updatedAt,
+      webhookConfigured,
+      hasPasscode: true,
+    })
+    return
+  }
+
+  // Enforce passcode cookie OR valid Owner Secret authorization for GET & PUT
+  const hasOwnerBypass = Boolean(process.env.OWNER_SECRET?.trim()) && verifyOwnerAccess(req)
+  const hasValidCookie = verifyShareAuthCookie(req, record)
+  if (record.passcodeHash && !hasValidCookie && !hasOwnerBypass) {
+    clearShareAuthCookie(req, res)
+    sendJson(res, 401, {
+      error: 'Passcode required to access this shared report.',
+      passcodeRequired: true,
+      clientName: record.report.clientName,
+    })
+    return
+  }
+  if (record.passcodeHash && hasOwnerBypass && !hasValidCookie) {
+    setShareAuthCookie(req, res, record)
+  }
+
+  if (req.method === 'GET') {
+    const reqUrl = new URL(req.url ?? '/', 'http://localhost')
+    const sinceVersionRaw = reqUrl.searchParams.get('sinceVersion')
+    if (sinceVersionRaw !== null && Number(sinceVersionRaw) === record.version) {
+      sendJson(res, 200, {
+        unchanged: true,
+        version: record.version,
+        updatedAt: record.updatedAt,
+        webhookConfigured,
+        hasPasscode,
+      })
+      return
+    }
+    sendJson(res, 200, {
+      report: record.report,
+      version: record.version,
+      updatedAt: record.updatedAt,
+      webhookConfigured,
+      hasPasscode,
+    })
+    return
+  }
+
+  if (req.method === 'PUT') {
+    let body: PutShareBody
+    try {
+      body = await readJsonBody<PutShareBody>(req)
+    } catch {
+      sendJson(res, 400, { error: 'Invalid JSON request body.' })
+      return
+    }
+
+    if (!body.report || typeof body.report !== 'object') {
+      sendJson(res, 400, { error: 'Missing report payload.' })
+      return
+    }
+
+    const nowIso = new Date().toISOString()
+    const isVersionBehind =
+      typeof body.expectedVersion === 'number' && body.expectedVersion !== record.version
+    const resolvedReport = isVersionBehind
+      ? mergeSharedReports({
+          serverReport: record.report,
+          incomingReport: body.report,
+          baseRecords: body.baseRecords,
+          deletedRecordIds: body.deletedRecordIds,
+          nowIso,
+        })
+      : {
+          ...body.report,
+          id: record.reportId,
+          updatedAt: nowIso,
+        }
+
+    const nextVersion = record.version + 1
+    const nextRecord = {
+      ...record,
+      version: nextVersion,
+      report: resolvedReport,
+      updatedAt: nowIso,
+    }
+    await saveShareRecord(nextRecord)
+
+    let syncedToFlow = false
+    let flowError = false
+    let flowMessage: string | undefined
+    if (webhookConfigured && !body.skipOneDriveFlow) {
+      try {
+        const serverExcel = buildServerReportExcel(nextRecord.report)
+        const flowResult = await triggerHiddenTeamsWebhook({
+          report: nextRecord.report,
+          fileName: body.fileName || serverExcel.fileName,
+          excelBase64: isVersionBehind || !body.excelBase64 ? serverExcel.excelBase64 : body.excelBase64,
+          totalTime: serverExcel.totalTime,
+        })
+        syncedToFlow = flowResult.synced
+        flowMessage = flowResult.message
+      } catch (err) {
+        flowError = true
+        flowMessage = err instanceof Error ? err.message : 'Hidden flow sync failed.'
+      }
+    }
+
+    sendJson(res, 200, {
+      report: nextRecord.report,
+      version: nextRecord.version,
+      updatedAt: nextRecord.updatedAt,
+      webhookConfigured,
+      hasPasscode,
+      merged: isVersionBehind,
+      syncedToFlow,
+      flowError,
+      flowMessage,
+    })
+    return
+  }
+
+  sendJson(res, 405, { error: 'Method not allowed' })
+}
