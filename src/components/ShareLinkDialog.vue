@@ -17,6 +17,7 @@ const props = defineProps<{
   shareStatus: ShareManageStatus | null
   isBusy: boolean
   defaultFolderPath: string
+  defaultSheetViewUrl?: string
 }>()
 
 const emit = defineEmits<{
@@ -25,10 +26,12 @@ const emit = defineEmits<{
   regenerate: [passcode?: string]
   setPasscode: [passcode: string]
   revoke: []
+  saveSheetViewUrl: [url: string]
 }>()
 
 const copied = ref(false)
 const passcodeInput = ref('')
+const sheetUrlInput = ref('')
 
 watch(
   () => props.open,
@@ -36,6 +39,7 @@ watch(
     if (!isOpen) return
     copied.value = false
     passcodeInput.value = ''
+    sheetUrlInput.value = props.activeReport.sheetViewUrl ?? ''
   },
   { immediate: true },
 )
@@ -282,6 +286,29 @@ function handleClearPasscode() {
                     Set <code class="font-mono text-slate-700">TEAMS_WEBHOOK_URL</code> in <code class="font-mono text-slate-700">.env.local</code> (local) or Vercel Project Environment Variables (production) to auto-update OneDrive on shared edits.
                   </template>
                 </p>
+
+                <div class="rounded border border-slate-200 bg-slate-50 p-2.5">
+                  <label for="share-sheet-view-url" class="block text-xs font-medium text-slate-700">
+                    OneDrive View-Only Sheet Link (optional)
+                  </label>
+                  <div class="mt-1.5 flex gap-2">
+                    <input
+                      id="share-sheet-view-url"
+                      v-model="sheetUrlInput"
+                      type="url"
+                      autocomplete="off"
+                      :placeholder="defaultSheetViewUrl ? `Default: ${defaultSheetViewUrl}` : 'Paste OneDrive Can-view URL (https://...)'"
+                      class="h-9 flex-1 rounded-md border border-slate-300 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                    />
+                    <button
+                      type="button"
+                      class="inline-flex h-9 items-center justify-center rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                      @click="emit('saveSheetViewUrl', sheetUrlInput.trim())"
+                    >
+                      Save
+                    </button>
+                  </div>
+                </div>
 
                 <p class="text-xs text-slate-500">
                   Tip: In OneDrive, share your <code class="font-mono text-slate-700">{{ defaultFolderPath || '/MSS-Reports' }}</code> folder as <strong>View-Only</strong> so everyone reads the live Excel sheet while all edits happen safely through this app.

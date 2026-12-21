@@ -92,20 +92,30 @@ export function loadPersistedState(storage: Storage | undefined = globalThis.loc
       return createFallbackPersistedState()
     }
 
-    const validReports = parsed.reports.filter(isValidReport).map((rep) => ({
+    const validReportsRaw = parsed.reports.filter(isValidReport).map((rep) => ({
       ...rep,
+      sheetViewUrl:
+        typeof rep.sheetViewUrl === 'string' && /^https:\/\/.+/i.test(rep.sheetViewUrl.trim())
+          ? rep.sheetViewUrl.trim()
+          : undefined,
       records: rep.records.map((rec) => ({
         ...rec,
         serviceType: typeof rec.serviceType === 'string' ? rec.serviceType : '',
         subCategory: typeof rec.subCategory === 'string' ? rec.subCategory : '',
       })),
     }))
-    if (validReports.length === 0) {
+    if (validReportsRaw.length === 0) {
       return createFallbackPersistedState()
     }
 
-    const activeExists = validReports.some((r) => r.id === parsed.activeReportId)
-    const activeReportId = activeExists && parsed.activeReportId ? parsed.activeReportId : validReports[0].id
+    const activeExists = validReportsRaw.some((r) => r.id === parsed.activeReportId)
+    const activeReportId =
+      activeExists && parsed.activeReportId ? parsed.activeReportId : validReportsRaw[0].id
+
+    // Prune inactive 0-record ghost reports created from abandoned search queries
+    const validReports = validReportsRaw.filter(
+      (r) => r.id === activeReportId || r.records.length > 0,
+    )
     const activeReport = validReports.find((r) => r.id === activeReportId)
 
     const selectedSpace =

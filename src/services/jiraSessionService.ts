@@ -339,7 +339,9 @@ export function extractFilterOptions(tickets: ReadonlyArray<JiraTicket>): JiraFi
 
   return {
     spaces: uniqueSorted(tickets.map((t) => t.space)),
-    companies: uniqueSorted(tickets.map((t) => t.company)),
+    companies: uniqueSorted(
+      tickets.flatMap((t) => (t.companies && t.companies.length > 0 ? t.companies : [t.company])),
+    ),
     reporters: uniqueSorted(tickets.map((t) => t.reporter)),
     assignees: uniqueSorted(tickets.map((t) => t.assignee)),
     statuses: uniqueSorted(tickets.map((t) => t.status)),
@@ -363,7 +365,11 @@ export function filterJiraTickets(
     ) {
       return false
     }
-    if (filters.company !== 'ALL' && ticket.company !== filters.company) return false
+    if (filters.company !== 'ALL') {
+      const matchesSingle = ticket.company === filters.company
+      const matchesMulti = Array.isArray(ticket.companies) && ticket.companies.includes(filters.company)
+      if (!matchesSingle && !matchesMulti) return false
+    }
     if (filters.reporter !== 'ALL' && ticket.reporter !== filters.reporter) return false
     if (filters.assignee !== 'ALL' && ticket.assignee !== filters.assignee) return false
     if (filters.status !== 'ALL' && ticket.status !== filters.status) return false

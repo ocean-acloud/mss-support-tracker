@@ -104,6 +104,10 @@ function handleInputClick(event: MouseEvent, isOpen: boolean) {
         <ComboboxInput
           :display-value="formatDisplay"
           :placeholder="effectivePlaceholder"
+          autocomplete="off"
+          autocorrect="off"
+          autocapitalize="off"
+          spellcheck="false"
           :class="[
             'h-9 w-full cursor-pointer rounded-md border border-slate-300 bg-white pl-8 pr-8 text-sm text-slate-900 placeholder:text-slate-500 focus:cursor-text focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:opacity-60',
             inputClass,

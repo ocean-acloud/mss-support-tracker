@@ -5,6 +5,7 @@ import {
   clearPasscodeFailures,
   clearShareAuthCookie,
   getClientIp,
+  getDefaultOneDriveViewUrl,
   getPasscodeLockStatus,
   getServerTeamsWebhook,
   getShareRecordByToken,
@@ -67,6 +68,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
   const webhook = await getServerTeamsWebhook()
   const webhookConfigured = Boolean(webhook)
+  const defaultSheetViewUrl = getDefaultOneDriveViewUrl()
   const hasPasscode = Boolean(record.passcodeHash)
   const clientIp = getClientIp(req)
 
@@ -86,6 +88,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         version: record.version,
         updatedAt: record.updatedAt,
         webhookConfigured,
+        defaultSheetViewUrl,
         hasPasscode: false,
       })
       return
@@ -127,6 +130,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       version: record.version,
       updatedAt: record.updatedAt,
       webhookConfigured,
+      defaultSheetViewUrl,
       hasPasscode: true,
     })
     return
@@ -169,6 +173,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       version: record.version,
       updatedAt: record.updatedAt,
       webhookConfigured,
+      defaultSheetViewUrl,
       hasPasscode,
     })
     return
@@ -239,6 +244,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       version: nextRecord.version,
       updatedAt: nextRecord.updatedAt,
       webhookConfigured,
+      defaultSheetViewUrl,
       hasPasscode,
       merged: isVersionBehind,
       syncedToFlow,

@@ -28,6 +28,7 @@ export interface SharedReportPayload {
   title: string
   records: SharedSupportRecord[] | unknown[]
   updatedAt: string
+  sheetViewUrl?: string
 }
 
 export interface ShareRecord {
@@ -643,6 +644,11 @@ export async function deleteShareRecord(reportId: string): Promise<void> {
   delete local.reports[reportId]
   await writeLocalStore(local)
   await unregisterReportForCreator(reportId, existing.creatorHash, existing.jiraOwnerHash)
+}
+
+export function getDefaultOneDriveViewUrl(): string {
+  const raw = process.env.ONEDRIVE_VIEW_URL?.trim() || ''
+  return /^https:\/\/.+/i.test(raw) ? raw : ''
 }
 
 export async function getServerTeamsWebhook(): Promise<{ url: string; folderPath: string } | null> {

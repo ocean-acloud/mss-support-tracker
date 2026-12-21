@@ -4,6 +4,7 @@ import {
   deleteShareRecord,
   generateSessionSecret,
   generateShareToken,
+  getDefaultOneDriveViewUrl,
   getServerTeamsWebhook,
   getShareRecordByReportId,
   hashPasscode,
@@ -54,6 +55,7 @@ function buildStatusPayload(record: ShareRecord | null, webhookConfigured: boole
     updatedAt: record?.updatedAt ?? null,
     hasPasscode: Boolean(record?.passcodeHash),
     webhookConfigured,
+    defaultSheetViewUrl: getDefaultOneDriveViewUrl(),
     requiresOwnerKey: false,
   }
 }
@@ -107,6 +109,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     sendJson(res, 200, {
       creatorKey: identity.creatorKey,
       webhookConfigured,
+      defaultSheetViewUrl: getDefaultOneDriveViewUrl(),
       items: records.map((rec) => ({
         report: rec.report,
         status: buildStatusPayload(rec, webhookConfigured),

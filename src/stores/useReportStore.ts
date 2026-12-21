@@ -160,6 +160,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
   const sharePasscodeClientName = ref<string>('')
   const shareHasPasscode = ref<boolean>(false)
   const shareWebhookConfigured = ref<boolean>(false)
+  const defaultSheetViewUrl = ref<string>('')
   const shareUpdatedAt = ref<string | null>(null)
   const deferredRemoteSnapshot = ref<SharedReportSnapshot | null>(null)
   const ownerShareStatus = ref<ShareManageStatus | null>(null)
@@ -369,9 +370,38 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     }
   }
 
+  const effectiveSheetViewUrl = computed<string>(() => {
+    const repUrl = (activeReport.value?.sheetViewUrl ?? '').trim()
+    if (/^https:\/\/.+/i.test(repUrl)) return repUrl
+    const defUrl = defaultSheetViewUrl.value.trim()
+    return /^https:\/\/.+/i.test(defUrl) ? defUrl : ''
+  })
+
+  function updateReportSheetViewUrl(rawUrl: string): boolean {
+    if (isSharedMode.value || isGloballyLocked.value) return false
+    const trimmed = rawUrl.trim()
+    if (trimmed && !/^https:\/\/.+/i.test(trimmed)) {
+      pushToast('warning', 'Invalid link', 'OneDrive View-Only URL must start with https://')
+      return false
+    }
+    activeReport.value.sheetViewUrl = trimmed || undefined
+    activeReport.value.updatedAt = new Date().toISOString()
+    persist(true)
+    pushToast(
+      'success',
+      trimmed ? 'Shared sheet link saved' : 'Shared sheet link cleared',
+      trimmed ? 'All users can now click Open in OneDrive.' : undefined,
+      2500,
+    )
+    return true
+  }
+
   function setReportStatus(reportId: string, status: ShareManageStatus) {
     if (status.creatorKey) {
       rememberCreatorKey(status.creatorKey)
+    }
+    if (typeof status.defaultSheetViewUrl === 'string') {
+      defaultSheetViewUrl.value = status.defaultSheetViewUrl
     }
     reportShareStatuses.value = {
       ...reportShareStatuses.value,
@@ -657,7 +687,11 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       register(company)
     }
     for (const ticket of jiraTickets.value) {
-      register(ticket.company)
+      if (Array.isArray(ticket.companies) && ticket.companies.length > 0) {
+        for (const c of ticket.companies) register(c)
+      } else {
+        register(ticket.company)
+      }
     }
     return Array.from(byLower.values()).sort((a, b) => a.localeCompare(b))
   })
@@ -1217,6 +1251,16 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       return false
     }
 
+    if (trimmed === 'ALL') {
+      selectedCompany.value = ''
+      jiraCompanyScope.value = 'ALL'
+      persist()
+      if (jiraSession.value.status === 'connected') {
+        void setJiraCompanyScope('ALL')
+      }
+      return true
+    }
+
     selectedCompany.value = trimmed
     jiraCompanyScope.value = trimmed
     const lower = trimmed.toLowerCase()
@@ -1226,7 +1270,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     let ok = false
     if (matchingReport) {
       activeReportId.value = matchingReport.id
-      ownerShareStatus.value = null
+      ownerShareStatus.value = reportShareStatuses.value[matchingReport.id] ?? null
       baseSharedRecords.value = []
       pendingDeletedRecordIds.clear()
       persist()
@@ -1234,7 +1278,11 @@ export function createReportStore(options: ReportStoreOptions = {}) {
         void fetchShareStatus()
       }
       ok = true
-    } else if (!activeReport.value.clientName.trim()) {
+    } else if (
+      !activeReport.value.clientName.trim() ||
+      (activeReport.value.records.length === 0 && !reportShareStatuses.value[activeReport.value.id]?.active)
+    ) {
+      // Reuse the empty unshared report instead of creating ghost reports while browsing companies
       activeReport.value.clientName = trimmed
       activeReport.value.updatedAt = new Date().toISOString()
       persist()
@@ -1305,7 +1353,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     return true
   }
 
-  async function checkJiraSession(options?: { forceRefresh?: boolean }): Promise<JiraSessionInfo> {
+  async function checkJiraSession(_options?: { forceRefresh?: boolean }): Promise<JiraSessionInfo> {
     if (locks.isFetchingJira) {
       return jiraSession.value
     }
@@ -1324,11 +1372,23 @@ export function createReportStore(options: ReportStoreOptions = {}) {
 
         const loadMeta = async () => {
           try {
-            const meta = await jiraService.fetchMetadata(
-              options?.forceRefresh ? { forceRefresh: true } : undefined,
-            )
+            const meta = await jiraService.fetchMetadata({ forceRefresh: true })
             jiraSpaces.value = meta.spaces
             jiraCompanies.value = meta.companies
+            // Clear stale company search strings that do not match any Jira company on an empty report
+            if (
+              selectedCompany.value &&
+              activeReport.value.records.length === 0 &&
+              meta.companies.length > 0 &&
+              !meta.companies.some((c) => c.toLowerCase() === selectedCompany.value.toLowerCase())
+            ) {
+              selectedCompany.value = ''
+              jiraCompanyScope.value = 'ALL'
+              if (activeReport.value.clientName && !meta.companies.some((c) => c.toLowerCase() === activeReport.value.clientName.toLowerCase())) {
+                activeReport.value.clientName = ''
+              }
+              persist()
+            }
           } catch {
             jiraSpaces.value = []
             jiraCompanies.value = []
@@ -1574,12 +1634,16 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     version: number
     updatedAt: string
     webhookConfigured: boolean
+    defaultSheetViewUrl?: string
     hasPasscode?: boolean
   }) {
     baseSharedRecords.value = cloneRecordsSnapshot(snapshot.report.records ?? [])
     pendingDeletedRecordIds.clear()
     if (typeof snapshot.hasPasscode === 'boolean') {
       shareHasPasscode.value = snapshot.hasPasscode
+    }
+    if (typeof snapshot.defaultSheetViewUrl === 'string') {
+      defaultSheetViewUrl.value = snapshot.defaultSheetViewUrl
     }
 
     if (isSharedMode.value) {
@@ -1940,6 +2004,9 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       })
       rememberCreatorKey(res.creatorKey)
       shareWebhookConfigured.value = res.webhookConfigured
+      if (typeof res.defaultSheetViewUrl === 'string') {
+        defaultSheetViewUrl.value = res.defaultSheetViewUrl
+      }
       if (!Array.isArray(res.items) || res.items.length === 0) {
         return
       }
@@ -2239,6 +2306,8 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     shareHasPasscode,
     shareUpdatedAt,
     shareWebhookConfigured,
+    defaultSheetViewUrl,
+    effectiveSheetViewUrl,
     ownerShareStatus,
     reportShareStatuses,
     ownerKey,
@@ -2266,6 +2335,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     setJiraDateRange,
     setJiraCompanyScope,
     updateReportMetadata,
+    updateReportSheetViewUrl,
     deleteReport,
     checkJiraSession,
     refreshJiraTickets,

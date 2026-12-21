@@ -66,6 +66,7 @@ const emit = defineEmits<{
   selectClient: [clientName: string]
   openReportSettings: []
   openShareDialog: []
+  openSharedSheet: []
   pullSharedLatest: []
   openAddRecord: []
   exportExcel: []
@@ -147,9 +148,11 @@ const emit = defineEmits<{
 
           <div class="w-48 sm:w-56" title="Company / Client">
             <ClientCombobox
-              :model-value="selectedCompany || activeReport.clientName"
+              :model-value="selectedCompany || activeReport.clientName || 'ALL'"
               :clients="availableClients"
               :disabled="isGloballyLocked || isEditingRecord"
+              :allow-all-option="true"
+              all-option-label="All Companies"
               placeholder="Search company..."
               @update:model-value="(val: string) => emit('selectClient', val)"
             />
@@ -192,6 +195,18 @@ const emit = defineEmits<{
           <RefreshCw class="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
           <span>Syncing to OneDrive...</span>
         </div>
+
+        <button
+          v-if="!isSharedMode || shareStatus === 'active'"
+          type="button"
+          :disabled="isGloballyLocked"
+          class="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-600 disabled:cursor-not-allowed disabled:opacity-50"
+          title="View read-only shared Excel sheet"
+          @click="emit('openSharedSheet')"
+        >
+          <FileSpreadsheet class="h-4 w-4 text-emerald-600" aria-hidden="true" />
+          <span class="hidden sm:inline">View Sheet</span>
+        </button>
 
         <button
           v-if="!isSharedMode"

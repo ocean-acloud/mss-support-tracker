@@ -43,6 +43,7 @@ async function discoverCustomFields(baseUrl) {
 
   const fallback = {
     companyFieldIds: ['customfield_10002'],
+    companyFieldNames: ['Organizations'],
     hasJsmOrgField: false,
     customCompanyFields: [],
     serviceTypeFieldIds: [],
@@ -69,6 +70,7 @@ async function discoverCustomFields(baseUrl) {
     }
 
     const companyFieldIds = []
+    const companyFieldNames = []
     let hasJsmOrgField = false
     const customCompanyFields = []
     const serviceTypeFieldIds = []
@@ -93,6 +95,9 @@ async function discoverCustomFields(baseUrl) {
 
       if (isJsmOrg || isCompanyNamed) {
         companyFieldIds.push(f.id)
+        if (typeof f.name === 'string' && f.name.trim()) {
+          companyFieldNames.push(f.name.trim())
+        }
         if (isJsmOrg) {
           hasJsmOrgField = true
         } else if (typeof f.id === 'string' && f.id.startsWith('customfield_')) {
@@ -167,6 +172,10 @@ async function discoverCustomFields(baseUrl) {
     const discovered = {
       companyFieldIds:
         companyFieldIds.length > 0 ? Array.from(new Set(companyFieldIds)) : fallback.companyFieldIds,
+      companyFieldNames:
+        companyFieldNames.length > 0
+          ? Array.from(new Set(companyFieldNames))
+          : fallback.companyFieldNames,
       hasJsmOrgField,
       customCompanyFields,
       serviceTypeFieldIds: Array.from(new Set(serviceTypeFieldIds)),
@@ -314,49 +323,76 @@ async function getJiraSession() {
 }
 
 async function fetchSpaces(baseUrl) {
-  const endpoints = [
-    `${baseUrl}/rest/api/3/project/search?maxResults=100`,
-    `${baseUrl}/rest/api/3/project`,
-  ]
+  const byKey = new Map()
+  const maxResults = 50
 
-  for (const url of endpoints) {
-    try {
-      const res = await fetch(url, {
-        method: 'GET',
-        credentials: 'include',
-        headers: { Accept: 'application/json' },
-      })
-      if (!res.ok) continue
-      const data = await res.json()
-      const items = Array.isArray(data) ? data : Array.isArray(data.values) ? data.values : []
-      return items
-        .filter((p) => p && p.key && p.name)
-        .map((p) => ({ key: String(p.key), name: String(p.name) }))
-    } catch {
-      // Try next endpoint
-    }
-  }
-  return []
-}
-
-async function fetchOrganizations(baseUrl) {
-  const companies = new Set()
-  const limit = 100
-
-  for (let page = 0; page < 5; page++) {
-    const start = page * limit
-    try {
+  try {
+    for (let page = 0; page < 20; page++) {
+      const startAt = page * maxResults
       const res = await fetch(
-        `${baseUrl}/rest/servicedeskapi/organization?start=${start}&limit=${limit}`,
+        `${baseUrl}/rest/api/3/project/search?startAt=${startAt}&maxResults=${maxResults}`,
         {
           method: 'GET',
           credentials: 'include',
-          headers: {
-            Accept: 'application/json',
-            'X-ExperimentalApi': 'opt-in',
-          },
+          headers: { Accept: 'application/json' },
         },
       )
+      if (!res.ok) break
+      const data = await res.json()
+      const items = Array.isArray(data.values) ? data.values : []
+      for (const p of items) {
+        if (p && p.key && p.name) {
+          byKey.set(String(p.key), { key: String(p.key), name: String(p.name) })
+        }
+      }
+      if (data.isLast === true || items.length === 0) break
+    }
+  } catch {
+    // Fallback below
+  }
+
+  if (byKey.size > 0) {
+    return Array.from(byKey.values()).sort((a, b) => a.name.localeCompare(b.name))
+  }
+
+  try {
+    const res = await fetch(`${baseUrl}/rest/api/3/project`, {
+      method: 'GET',
+      credentials: 'include',
+      headers: { Accept: 'application/json' },
+    })
+    if (!res.ok) return []
+    const items = await res.json()
+    if (!Array.isArray(items)) return []
+    return items
+      .filter((p) => p && p.key && p.name)
+      .map((p) => ({ key: String(p.key), name: String(p.name) }))
+      .sort((a, b) => a.name.localeCompare(b.name))
+  } catch {
+    return []
+  }
+}
+
+function stripHtmlTags(raw) {
+  return String(raw).replace(/<[^>]*>/g, '').trim()
+}
+
+async function paginateJsmOrganizations(urlPrefix, companies) {
+  // JSM Cloud caps responses at 50 per page even when limit=100 is requested.
+  // Advance strictly by values.length and stop only on isLastPage === true or empty page.
+  const limit = 50
+  let start = 0
+  for (let page = 0; page < 60; page++) {
+    try {
+      const sep = urlPrefix.includes('?') ? '&' : '?'
+      const res = await fetch(`${urlPrefix}${sep}start=${start}&limit=${limit}`, {
+        method: 'GET',
+        credentials: 'include',
+        headers: {
+          Accept: 'application/json',
+          'X-ExperimentalApi': 'opt-in',
+        },
+      })
       if (!res.ok) break
       const data = await res.json()
       const values = Array.isArray(data.values) ? data.values : []
@@ -365,11 +401,89 @@ async function fetchOrganizations(baseUrl) {
           companies.add(org.name.trim())
         }
       }
-      if (data.isLastPage || values.length < limit) break
+      if (data.isLastPage === true || values.length === 0) break
+      start += values.length
     } catch {
       break
     }
   }
+}
+
+async function fetchServiceDeskIds(baseUrl) {
+  const ids = []
+  const limit = 50
+  let start = 0
+  for (let page = 0; page < 5; page++) {
+    try {
+      const res = await fetch(
+        `${baseUrl}/rest/servicedeskapi/servicedesk?start=${start}&limit=${limit}`,
+        {
+          method: 'GET',
+          credentials: 'include',
+          headers: { Accept: 'application/json' },
+        },
+      )
+      if (!res.ok) break
+      const data = await res.json()
+      const values = Array.isArray(data.values) ? data.values : []
+      for (const sd of values) {
+        if (sd && sd.id !== undefined && sd.id !== null) {
+          ids.push(String(sd.id))
+        }
+      }
+      if (data.isLastPage === true || values.length === 0) break
+      start += values.length
+    } catch {
+      break
+    }
+  }
+  return ids
+}
+
+async function fetchOrganizations(baseUrl, discovered) {
+  const companies = new Set()
+
+  // Source 1: Global JSM Organizations (fixed pagination across all pages)
+  await paginateJsmOrganizations(`${baseUrl}/rest/servicedeskapi/organization`, companies)
+
+  // Source 2: Per-Service-Desk JSM Organizations (catches project-scoped orgs)
+  const sdIds = await fetchServiceDeskIds(baseUrl)
+  await Promise.all(
+    sdIds.slice(0, 15).map((sdId) =>
+      paginateJsmOrganizations(
+        `${baseUrl}/rest/servicedeskapi/servicedesk/${encodeURIComponent(sdId)}/organization`,
+        companies,
+      ),
+    ),
+  )
+
+  // Source 3: JQL Autocomplete Suggestions for custom Company/Organization fields
+  const fieldNames = new Set(['Organizations', ...((discovered && discovered.companyFieldNames) || [])])
+  await Promise.all(
+    Array.from(fieldNames).map(async (fieldName) => {
+      try {
+        const res = await fetch(
+          `${baseUrl}/rest/api/3/jql/autocompletedata/suggestions?fieldName=${encodeURIComponent(fieldName)}`,
+          {
+            method: 'GET',
+            credentials: 'include',
+            headers: { Accept: 'application/json' },
+          },
+        )
+        if (!res.ok) return
+        const data = await res.json()
+        const results = Array.isArray(data.results) ? data.results : []
+        for (const item of results) {
+          const candidate = stripHtmlTags(item?.displayName || item?.value || '')
+          if (candidate && candidate.toLowerCase() !== 'empty' && candidate.toLowerCase() !== 'null') {
+            companies.add(candidate.replace(/^"|"$/g, ''))
+          }
+        }
+      } catch {
+        // Ignore autocomplete failure
+      }
+    }),
+  )
 
   return Array.from(companies).sort((a, b) => a.localeCompare(b))
 }
@@ -386,9 +500,10 @@ async function getJiraMetadata(payload) {
     return { spaces: cached.spaces, companies: cached.companies }
   }
 
+  const discovered = await discoverCustomFields(baseUrl)
   const [spaces, companies] = await Promise.all([
     fetchSpaces(baseUrl),
-    fetchOrganizations(baseUrl),
+    fetchOrganizations(baseUrl, discovered),
   ])
 
   const orgSetLower = new Set(companies.map((c) => c.toLowerCase()))
@@ -402,12 +517,12 @@ async function getJiraMetadata(payload) {
   return { spaces, companies }
 }
 
-async function getCachedOrgSetLower(baseUrl) {
+async function getCachedOrgSetLower(baseUrl, discovered) {
   const cached = metadataCache.get(baseUrl)
   if (cached && cached.expiresAt > Date.now() && cached.orgSetLower) {
     return cached.orgSetLower
   }
-  const companies = await fetchOrganizations(baseUrl)
+  const companies = await fetchOrganizations(baseUrl, discovered)
   const orgSetLower = new Set(companies.map((c) => c.toLowerCase()))
   metadataCache.set(baseUrl, {
     spaces: cached ? cached.spaces : [],
@@ -423,15 +538,22 @@ function mapJiraIssue(issue, discovered, baseUrl) {
   const spaceName = fields.project && fields.project.name ? String(fields.project.name) : ''
   const spaceKey = fields.project && fields.project.key ? String(fields.project.key) : ''
 
-  // Extract Company strictly from Organization / Company custom fields — never fall back to Space (project.name)
-  let company = ''
+  // Extract ALL Company names strictly from Organization / Company custom fields — never fall back to Space (project.name)
+  const companySet = new Set()
   for (const fieldId of discovered.companyFieldIds) {
-    const extracted = extractTextFromField(fields[fieldId])
-    if (extracted) {
-      company = extracted
-      break
+    const raw = fields[fieldId]
+    if (Array.isArray(raw)) {
+      for (const item of raw) {
+        const extracted = extractTextFromField(item)
+        if (extracted) companySet.add(extracted)
+      }
+    } else {
+      const extracted = extractTextFromField(raw)
+      if (extracted) companySet.add(extracted)
     }
   }
+  const companies = Array.from(companySet)
+  const company = companies[0] || ''
 
   let serviceType = ''
   for (const fieldId of discovered.serviceTypeFieldIds) {
@@ -455,6 +577,7 @@ function mapJiraIssue(issue, discovered, baseUrl) {
     space: spaceName,
     spaceKey,
     company,
+    companies,
     reporter: fields.reporter && fields.reporter.displayName ? fields.reporter.displayName : 'Unknown',
     assignee: fields.assignee && fields.assignee.displayName ? fields.assignee.displayName : 'Unassigned',
     status: fields.status && fields.status.name ? fields.status.name : 'Open',
@@ -540,7 +663,7 @@ async function fetchJiraTickets(payload) {
       const escapedCompany = escapeJqlValue(company)
       let isKnownOrg = false
       if (discovered.hasJsmOrgField) {
-        const orgSetLower = await getCachedOrgSetLower(baseUrl)
+        const orgSetLower = await getCachedOrgSetLower(baseUrl, discovered)
         isKnownOrg = orgSetLower.has(company.toLowerCase())
       }
 

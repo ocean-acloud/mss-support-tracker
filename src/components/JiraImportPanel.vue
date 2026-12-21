@@ -201,6 +201,7 @@ function handleImport() {
               id="jira-search"
               v-model="filters.search"
               type="text"
+              autocomplete="off"
               :disabled="isGloballyLocked || isFetching"
               placeholder="Ticket, summary, app..."
               class="block h-9 w-full rounded-md border border-slate-300 pl-8 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:opacity-60"

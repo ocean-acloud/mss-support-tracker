@@ -8,6 +8,7 @@ export interface ShareManageStatus {
   updatedAt: string | null
   hasPasscode?: boolean
   webhookConfigured: boolean
+  defaultSheetViewUrl?: string
   requiresOwnerKey?: boolean
   creatorKey?: string
 }
@@ -22,6 +23,7 @@ export interface SharedReportSnapshot {
   version: number
   updatedAt: string
   webhookConfigured: boolean
+  defaultSheetViewUrl?: string
   hasPasscode?: boolean
   merged?: boolean
   syncedToFlow?: boolean
@@ -112,7 +114,12 @@ async function parseErrorBody(
 export async function listMyServerReports(
   params: { creatorKey?: string; jiraIdentity?: string } = {},
   fetchFn: typeof fetch = globalThis.fetch,
-): Promise<{ creatorKey?: string; webhookConfigured: boolean; items: OwnerManagedReportItem[] }> {
+): Promise<{
+  creatorKey?: string
+  webhookConfigured: boolean
+  defaultSheetViewUrl?: string
+  items: OwnerManagedReportItem[]
+}> {
   const res = await fetchFn('/api/share/manage', {
     method: 'POST',
     credentials: 'same-origin',
@@ -129,6 +136,7 @@ export async function listMyServerReports(
   return (await res.json()) as {
     creatorKey?: string
     webhookConfigured: boolean
+    defaultSheetViewUrl?: string
     items: OwnerManagedReportItem[]
   }
 }

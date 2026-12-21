@@ -7,6 +7,7 @@ import shareManageHandler from './api/share/manage'
 const SERVER_ENV_KEYS = [
   'TEAMS_WEBHOOK_URL',
   'ONEDRIVE_FOLDER_PATH',
+  'ONEDRIVE_VIEW_URL',
   'UPSTASH_REDIS_REST_URL',
   'UPSTASH_REDIS_REST_TOKEN',
 ] as const

@@ -15,6 +15,9 @@ import ToastContainer from './components/ToastContainer.vue'
 
 const AnalyticsPanel = defineAsyncComponent(() => import('./components/AnalyticsPanel.vue'))
 const JiraImportPanel = defineAsyncComponent(() => import('./components/JiraImportPanel.vue'))
+const SharedSheetViewerDialog = defineAsyncComponent(
+  () => import('./components/SharedSheetViewerDialog.vue'),
+)
 import { useReportStore } from './stores/useReportStore'
 import type { JiraTicket, OneDriveConfig, SupportRecord, SupportRecordDraft } from './types/report'
 
@@ -26,6 +29,7 @@ const editingRecord = ref<SupportRecord | null>(null)
 const isOneDriveDialogOpen = ref(false)
 const isReportSettingsOpen = ref(false)
 const isShareDialogOpen = ref(false)
+const isSharedSheetOpen = ref(false)
 const passcodeAttempt = ref('')
 const recordToDelete = ref<SupportRecord | null>(null)
 
@@ -197,6 +201,7 @@ function handleDeleteReport(reportId: string) {
       @select-client="store.selectClient"
       @open-report-settings="isReportSettingsOpen = true"
       @open-share-dialog="openShareDialog"
+      @open-shared-sheet="isSharedSheetOpen = true"
       @pull-shared-latest="() => store.loadSharedReport(undefined, true)"
       @open-add-record="openAddRecord"
       @export-excel="store.exportToExcel"
@@ -493,11 +498,26 @@ function handleDeleteReport(reportId: string) {
       :share-status="store.ownerShareStatus.value"
       :is-busy="Boolean(store.locks.isSyncingShare)"
       :default-folder-path="store.oneDriveConfig.value.folderPath"
+      :default-sheet-view-url="store.defaultSheetViewUrl.value"
       @close="isShareDialogOpen = false"
       @generate="(passcode: string) => store.generateShareLink(passcode)"
       @regenerate="(passcode?: string) => store.regenerateShareLink(passcode)"
       @set-passcode="(passcode: string) => store.setSharePasscode(passcode)"
       @revoke="store.revokeShareLink"
+      @save-sheet-view-url="store.updateReportSheetViewUrl"
+    />
+
+    <SharedSheetViewerDialog
+      :open="isSharedSheetOpen"
+      :active-report="store.activeReport.value"
+      :total-time-formatted="store.liveTotalTimeFormatted.value"
+      :effective-sheet-view-url="store.effectiveSheetViewUrl.value"
+      :default-sheet-view-url="store.defaultSheetViewUrl.value"
+      :is-shared-mode="store.isSharedMode.value"
+      :jira-site-url="store.jiraSession.value.siteUrl"
+      @close="isSharedSheetOpen = false"
+      @export-excel="store.exportToExcel"
+      @save-sheet-view-url="store.updateReportSheetViewUrl"
     />
 
     <ConfirmDialog

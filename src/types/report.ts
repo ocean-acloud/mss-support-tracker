@@ -56,6 +56,7 @@ export interface ReportDocument {
   title: string
   records: SupportRecord[]
   updatedAt: string
+  sheetViewUrl?: string
 }
 
 export type JiraSessionStatus =
@@ -101,6 +102,7 @@ export interface JiraTicket {
   space: string
   spaceKey: string
   company: string
+  companies?: string[]
   reporter: string
   assignee: string
   status: string
