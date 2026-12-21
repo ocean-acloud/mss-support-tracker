@@ -5,7 +5,7 @@ import {
   clearPasscodeFailures,
   clearShareAuthCookie,
   getClientIp,
-  getDefaultOneDriveViewUrl,
+  getEffectiveDefaultSheetViewUrl,
   getPasscodeLockStatus,
   getServerTeamsWebhook,
   getShareRecordByToken,
@@ -68,7 +68,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
   const webhook = await getServerTeamsWebhook()
   const webhookConfigured = Boolean(webhook)
-  const defaultSheetViewUrl = getDefaultOneDriveViewUrl()
+  const defaultSheetViewUrl = await getEffectiveDefaultSheetViewUrl(record.creatorHash, record)
   const hasPasscode = Boolean(record.passcodeHash)
   const clientIp = getClientIp(req)
 
@@ -164,6 +164,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         version: record.version,
         updatedAt: record.updatedAt,
         webhookConfigured,
+        defaultSheetViewUrl,
+        sheetViewUrl: record.report.sheetViewUrl,
         hasPasscode,
       })
       return
@@ -209,6 +211,10 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           id: record.reportId,
           updatedAt: nowIso,
         }
+    // Preserve owner's sheetViewUrl when guests PUT updates without permission to alter it
+    if (!hasCreatorBypass) {
+      resolvedReport.sheetViewUrl = record.report.sheetViewUrl || resolvedReport.sheetViewUrl || undefined
+    }
 
     const nextVersion = record.version + 1
     const nextRecord = {

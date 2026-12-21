@@ -9,6 +9,7 @@ import {
   ChevronDown,
   CloudUpload,
   Download,
+  ExternalLink,
   FileSpreadsheet,
   Link2,
   Lock,
@@ -37,6 +38,7 @@ const props = defineProps<{
   isShareActive: boolean
   shareStatus?: 'idle' | 'loading' | 'passcode_required' | 'active' | 'revoked' | 'error'
   shareVersion?: number
+  effectiveSheetViewUrl?: string
 }>()
 
 const sharedPillText = computed(() => {
@@ -196,12 +198,25 @@ const emit = defineEmits<{
           <span>Syncing to OneDrive...</span>
         </div>
 
+        <a
+          v-if="(!isSharedMode || shareStatus === 'active') && effectiveSheetViewUrl && !isGloballyLocked"
+          :href="effectiveSheetViewUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+          title="Open View-Only Excel sheet in OneDrive"
+        >
+          <FileSpreadsheet class="h-4 w-4 text-emerald-600" aria-hidden="true" />
+          <span class="hidden sm:inline">View Sheet</span>
+          <ExternalLink class="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+        </a>
+
         <button
-          v-if="!isSharedMode || shareStatus === 'active'"
+          v-else-if="!isSharedMode || shareStatus === 'active'"
           type="button"
           :disabled="isGloballyLocked"
           class="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-600 disabled:cursor-not-allowed disabled:opacity-50"
-          title="View read-only shared Excel sheet"
+          :title="isSharedMode ? 'OneDrive View-Only link not set yet' : 'Set OneDrive View-Only sheet link'"
           @click="emit('openSharedSheet')"
         >
           <FileSpreadsheet class="h-4 w-4 text-emerald-600" aria-hidden="true" />

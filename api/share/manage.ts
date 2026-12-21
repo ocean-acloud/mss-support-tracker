@@ -4,7 +4,7 @@ import {
   deleteShareRecord,
   generateSessionSecret,
   generateShareToken,
-  getDefaultOneDriveViewUrl,
+  getEffectiveDefaultSheetViewUrl,
   getServerTeamsWebhook,
   getShareRecordByReportId,
   hashPasscode,
@@ -15,6 +15,7 @@ import {
   resolveCreatorIdentity,
   saveShareRecord,
   sendJson,
+  setCreatorDefaultSheetViewUrl,
   setLocalServerTeamsWebhook,
   setShareAuthCookie,
   triggerHiddenTeamsWebhook,
@@ -32,11 +33,13 @@ interface ManageRequestBody {
     | 'regenerate'
     | 'revoke'
     | 'setPasscode'
+    | 'setDefaultSheetViewUrl'
     | 'setLocalWebhook'
     | 'pushOneDrive'
   reportId?: string
   report?: SharedReportPayload
   passcode?: string
+  defaultSheetViewUrl?: string
   webhookUrl?: string
   folderPath?: string
   fileName?: string
@@ -46,7 +49,11 @@ interface ManageRequestBody {
   jiraIdentity?: string
 }
 
-function buildStatusPayload(record: ShareRecord | null, webhookConfigured: boolean) {
+function buildStatusPayload(
+  record: ShareRecord | null,
+  webhookConfigured: boolean,
+  defaultSheetViewUrl: string,
+) {
   return {
     exists: Boolean(record),
     active: Boolean(record && !record.revoked && record.token),
@@ -55,7 +62,7 @@ function buildStatusPayload(record: ShareRecord | null, webhookConfigured: boole
     updatedAt: record?.updatedAt ?? null,
     hasPasscode: Boolean(record?.passcodeHash),
     webhookConfigured,
-    defaultSheetViewUrl: getDefaultOneDriveViewUrl(),
+    defaultSheetViewUrl,
     requiresOwnerKey: false,
   }
 }
@@ -101,6 +108,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
   if (action === 'listMyReports') {
     const records = await listReportsForCreator(identity)
+    const defaultSheetViewUrl = await getEffectiveDefaultSheetViewUrl(identity.creatorHash)
     for (const rec of records) {
       if (!rec.revoked && rec.token && rec.passcodeHash) {
         setShareAuthCookie(req, res, rec)
@@ -109,12 +117,32 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     sendJson(res, 200, {
       creatorKey: identity.creatorKey,
       webhookConfigured,
-      defaultSheetViewUrl: getDefaultOneDriveViewUrl(),
+      defaultSheetViewUrl,
       items: records.map((rec) => ({
         report: rec.report,
-        status: buildStatusPayload(rec, webhookConfigured),
+        status: buildStatusPayload(rec, webhookConfigured, rec.defaultSheetViewUrl || defaultSheetViewUrl),
       })),
     })
+    return
+  }
+
+  if (action === 'setDefaultSheetViewUrl') {
+    const rawUrl = (body.defaultSheetViewUrl ?? '').trim()
+    if (rawUrl && !/^https:\/\/.+/i.test(rawUrl)) {
+      sendJson(res, 400, { error: 'OneDrive View-Only URL must start with https://.' })
+      return
+    }
+    try {
+      const savedUrl = await setCreatorDefaultSheetViewUrl(identity.creatorHash, rawUrl)
+      sendJson(res, 200, {
+        creatorKey: identity.creatorKey,
+        ok: true,
+        defaultSheetViewUrl: savedUrl,
+      })
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to save OneDrive sheet link.'
+      sendJson(res, 400, { error: message })
+    }
     return
   }
 
@@ -151,6 +179,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
   const creatorHash = existing?.creatorHash || identity.creatorHash
   const jiraOwnerHash = identity.jiraOwnerHash || existing?.jiraOwnerHash
+  const defaultSheetViewUrl = await getEffectiveDefaultSheetViewUrl(creatorHash, existing)
 
   if (action === 'saveReport' || action === 'pushOneDrive') {
     if (!body.report) {
@@ -175,6 +204,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           updatedAt: nowIso,
           creatorHash,
           jiraOwnerHash,
+          defaultSheetViewUrl: defaultSheetViewUrl || undefined,
         }
       : {
           reportId,
@@ -190,6 +220,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           sessionSecret: generateSessionSecret(),
           creatorHash,
           jiraOwnerHash,
+          defaultSheetViewUrl: defaultSheetViewUrl || undefined,
         }
 
     await saveShareRecord(nextRecord)
@@ -248,7 +279,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
     sendJson(res, 200, {
       creatorKey: identity.creatorKey,
-      ...buildStatusPayload(existing, webhookConfigured),
+      ...buildStatusPayload(existing, webhookConfigured, defaultSheetViewUrl),
     })
     return
   }
@@ -267,6 +298,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         updatedAt: new Date().toISOString(),
         creatorHash,
         jiraOwnerHash,
+        defaultSheetViewUrl: defaultSheetViewUrl || undefined,
       }
       await saveShareRecord(updatedExisting)
       await registerReportForCreator(reportId, creatorHash, jiraOwnerHash)
@@ -282,7 +314,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       }
       sendJson(res, 200, {
         creatorKey: identity.creatorKey,
-        ...buildStatusPayload(updatedExisting, webhookConfigured),
+        ...buildStatusPayload(updatedExisting, webhookConfigured, defaultSheetViewUrl),
       })
       return
     }
@@ -301,6 +333,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       sessionSecret: generateSessionSecret(),
       creatorHash,
       jiraOwnerHash,
+      defaultSheetViewUrl: defaultSheetViewUrl || undefined,
     }
     await saveShareRecord(nextRecord, existing?.token)
     await registerReportForCreator(reportId, creatorHash, jiraOwnerHash)
@@ -316,7 +349,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
     sendJson(res, 200, {
       creatorKey: identity.creatorKey,
-      ...buildStatusPayload(nextRecord, webhookConfigured),
+      ...buildStatusPayload(nextRecord, webhookConfigured, defaultSheetViewUrl),
     })
     return
   }
@@ -346,6 +379,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       sessionSecret: generateSessionSecret(),
       creatorHash,
       jiraOwnerHash,
+      defaultSheetViewUrl: defaultSheetViewUrl || undefined,
     }
     await saveShareRecord(nextRecord, prevToken)
     await registerReportForCreator(reportId, creatorHash, jiraOwnerHash)
@@ -361,7 +395,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
     sendJson(res, 200, {
       creatorKey: identity.creatorKey,
-      ...buildStatusPayload(nextRecord, webhookConfigured),
+      ...buildStatusPayload(nextRecord, webhookConfigured, defaultSheetViewUrl),
     })
     return
   }
@@ -379,6 +413,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       updatedAt: new Date().toISOString(),
       creatorHash,
       jiraOwnerHash,
+      defaultSheetViewUrl: defaultSheetViewUrl || undefined,
     }
     await saveShareRecord(nextRecord)
     await registerReportForCreator(reportId, creatorHash, jiraOwnerHash)
@@ -387,7 +422,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
     sendJson(res, 200, {
       creatorKey: identity.creatorKey,
-      ...buildStatusPayload(nextRecord, webhookConfigured),
+      ...buildStatusPayload(nextRecord, webhookConfigured, defaultSheetViewUrl),
     })
     return
   }
@@ -396,7 +431,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     if (!existing) {
       sendJson(res, 200, {
         creatorKey: identity.creatorKey,
-        ...buildStatusPayload(null, webhookConfigured),
+        ...buildStatusPayload(null, webhookConfigured, defaultSheetViewUrl),
       })
       return
     }
@@ -410,12 +445,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       updatedAt: new Date().toISOString(),
       creatorHash,
       jiraOwnerHash,
+      defaultSheetViewUrl: defaultSheetViewUrl || undefined,
     }
     await saveShareRecord(nextRecord, prevToken)
     await registerReportForCreator(reportId, creatorHash, jiraOwnerHash)
     sendJson(res, 200, {
       creatorKey: identity.creatorKey,
-      ...buildStatusPayload(nextRecord, webhookConfigured),
+      ...buildStatusPayload(nextRecord, webhookConfigured, defaultSheetViewUrl),
     })
     return
   }

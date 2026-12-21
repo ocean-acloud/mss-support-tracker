@@ -310,6 +310,27 @@ export async function revokeShareLink(
   return (await res.json()) as ShareManageStatus
 }
 
+export async function setDefaultServerSheetViewUrl(
+  params: { defaultSheetViewUrl: string; creatorKey?: string; jiraIdentity?: string },
+  fetchFn: typeof fetch = globalThis.fetch,
+): Promise<{ creatorKey?: string; ok: boolean; defaultSheetViewUrl: string }> {
+  const res = await fetchFn('/api/share/manage', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: ownerHeaders(params.creatorKey),
+    body: JSON.stringify({
+      action: 'setDefaultSheetViewUrl',
+      defaultSheetViewUrl: params.defaultSheetViewUrl,
+      jiraIdentity: params.jiraIdentity,
+    }),
+  })
+  if (!res.ok) {
+    const info = await parseErrorBody(res, `Failed to save OneDrive sheet link (HTTP ${res.status}).`)
+    throw new Error(info.error)
+  }
+  return (await res.json()) as { creatorKey?: string; ok: boolean; defaultSheetViewUrl: string }
+}
+
 export async function setLocalServerWebhook(
   webhookUrl: string,
   folderPath: string,
@@ -392,7 +413,14 @@ export async function fetchSharedReportIfChanged(
   ownerKey?: string,
   fetchFn: typeof fetch = globalThis.fetch,
 ): Promise<
-  | { unchanged: true; version: number; updatedAt?: string; webhookConfigured?: boolean }
+  | {
+      unchanged: true
+      version: number
+      updatedAt?: string
+      webhookConfigured?: boolean
+      defaultSheetViewUrl?: string
+      sheetViewUrl?: string
+    }
   | ({ unchanged?: false } & SharedReportSnapshot)
 > {
   const headers: Record<string, string> = { Accept: 'application/json' }
@@ -420,7 +448,14 @@ export async function fetchSharedReportIfChanged(
     throw new Error(info.error)
   }
   return (await res.json()) as
-    | { unchanged: true; version: number; updatedAt?: string; webhookConfigured?: boolean }
+    | {
+        unchanged: true
+        version: number
+        updatedAt?: string
+        webhookConfigured?: boolean
+        defaultSheetViewUrl?: string
+        sheetViewUrl?: string
+      }
     | ({ unchanged?: false } & SharedReportSnapshot)
 }
 

@@ -21,6 +21,7 @@ import {
   regenerateShareLink as apiRegenerateShareLink,
   revokeShareLink as apiRevokeShareLink,
   saveOwnerServerReport as apiSaveOwnerServerReport,
+  setDefaultServerSheetViewUrl as apiSetDefaultServerSheetViewUrl,
   setLocalServerWebhook as apiSetLocalServerWebhook,
   updateSharePasscode as apiUpdateSharePasscode,
   verifySharedPasscode as apiVerifySharedPasscode,
@@ -57,6 +58,7 @@ export interface ShareClient {
   regenerateShareLink: typeof apiRegenerateShareLink
   updateSharePasscode: typeof apiUpdateSharePasscode
   revokeShareLink: typeof apiRevokeShareLink
+  setDefaultServerSheetViewUrl?: typeof apiSetDefaultServerSheetViewUrl
   setLocalServerWebhook: typeof apiSetLocalServerWebhook
   fetchSharedReport: typeof apiFetchSharedReport
   fetchSharedReportIfChanged?: typeof apiFetchSharedReportIfChanged
@@ -122,6 +124,9 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     regenerateShareLink: options.shareClient?.regenerateShareLink ?? apiRegenerateShareLink,
     updateSharePasscode: options.shareClient?.updateSharePasscode ?? apiUpdateSharePasscode,
     revokeShareLink: options.shareClient?.revokeShareLink ?? apiRevokeShareLink,
+    setDefaultServerSheetViewUrl:
+      options.shareClient?.setDefaultServerSheetViewUrl ??
+      (options.shareClient ? undefined : apiSetDefaultServerSheetViewUrl),
     setLocalServerWebhook: options.shareClient?.setLocalServerWebhook ?? apiSetLocalServerWebhook,
     fetchSharedReport: options.shareClient?.fetchSharedReport ?? apiFetchSharedReport,
     fetchSharedReportIfChanged:
@@ -145,7 +150,9 @@ export function createReportStore(options: ReportStoreOptions = {}) {
   const selectedSpace = ref<string>(initial.selectedSpace)
   const selectedCompany = ref<string>(initial.selectedCompany)
   const jiraDateRange = ref<JiraDateRange>(initial.jiraDateRange ?? '90d')
-  const jiraCompanyScope = ref<string>(initial.selectedCompany ? initial.selectedCompany : 'ALL')
+  const jiraCompanyScope = ref<string>(
+    initial.selectedCompany && initial.selectedCompany !== 'ALL' ? initial.selectedCompany : 'ALL',
+  )
   const isLoadingMoreJira = ref<boolean>(false)
   const oneDriveConfig = ref<OneDriveConfig>(initial.oneDriveConfig)
 
@@ -160,7 +167,9 @@ export function createReportStore(options: ReportStoreOptions = {}) {
   const sharePasscodeClientName = ref<string>('')
   const shareHasPasscode = ref<boolean>(false)
   const shareWebhookConfigured = ref<boolean>(false)
-  const defaultSheetViewUrl = ref<string>('')
+  const defaultSheetViewUrl = ref<string>(initial.defaultSheetViewUrl ?? '')
+  const cachedJiraSiteUrl = ref<string>(initial.cachedJiraSiteUrl ?? '')
+  const cachedJiraCompanies = ref<string[]>(initial.cachedJiraCompanies ?? [])
   const shareUpdatedAt = ref<string | null>(null)
   const deferredRemoteSnapshot = ref<SharedReportSnapshot | null>(null)
   const ownerShareStatus = ref<ShareManageStatus | null>(null)
@@ -377,6 +386,85 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     return /^https:\/\/.+/i.test(defUrl) ? defUrl : ''
   })
 
+  function extractCompaniesFromTickets(tickets: ReadonlyArray<JiraTicket>): string[] {
+    const found: string[] = []
+    for (const t of tickets) {
+      if (Array.isArray(t.companies) && t.companies.length > 0) {
+        for (const c of t.companies) {
+          if (c && c.trim()) found.push(c.trim())
+        }
+      } else if (t.company && t.company.trim()) {
+        found.push(t.company.trim())
+      }
+    }
+    return found
+  }
+
+  function rememberDiscoveredJiraCompanies(
+    companies: ReadonlyArray<string>,
+    siteUrl?: string,
+  ): void {
+    const normalizedSite = (siteUrl ?? jiraSession.value.siteUrl ?? '').trim().toLowerCase()
+    const siteChanged = Boolean(
+      normalizedSite && cachedJiraSiteUrl.value && cachedJiraSiteUrl.value.toLowerCase() !== normalizedSite,
+    )
+    const baseList = siteChanged ? [] : cachedJiraCompanies.value
+    const byLower = new Map<string, string>()
+    for (const existing of baseList) {
+      const trimmed = existing.trim()
+      if (trimmed) byLower.set(trimmed.toLowerCase(), trimmed)
+    }
+    let changed = siteChanged
+    if (normalizedSite && cachedJiraSiteUrl.value.toLowerCase() !== normalizedSite) {
+      cachedJiraSiteUrl.value = normalizedSite
+      changed = true
+    }
+    for (const raw of companies) {
+      const trimmed = raw.trim()
+      if (!trimmed) continue
+      const key = trimmed.toLowerCase()
+      if (!byLower.has(key)) {
+        byLower.set(key, trimmed)
+        changed = true
+      }
+    }
+    const merged = Array.from(byLower.values()).sort((a, b) => a.localeCompare(b))
+    if (changed) {
+      cachedJiraCompanies.value = merged
+      persist(false)
+    }
+    if (jiraSession.value.status === 'connected') {
+      const liveByLower = new Map<string, string>()
+      for (const c of jiraCompanies.value) {
+        const trimmed = c.trim()
+        if (trimmed) liveByLower.set(trimmed.toLowerCase(), trimmed)
+      }
+      for (const c of merged) {
+        const key = c.toLowerCase()
+        if (!liveByLower.has(key)) liveByLower.set(key, c)
+      }
+      jiraCompanies.value = Array.from(liveByLower.values()).sort((a, b) => a.localeCompare(b))
+    }
+  }
+
+  function saveReportToServerQuietly(report: ReportDocument): void {
+    if (isSharedMode.value || !shareApi.saveOwnerServerReport) return
+    if (typeof globalThis.fetch !== 'function') return
+    void shareApi
+      .saveOwnerServerReport({
+        report,
+        creatorKey: ownerKey.value,
+        jiraIdentity: currentJiraIdentity(),
+        skipOneDriveFlow: true,
+      })
+      .then((res) => {
+        rememberCreatorKey(res.creatorKey)
+      })
+      .catch(() => {
+        // Best-effort backup; local persistence already succeeded
+      })
+  }
+
   function updateReportSheetViewUrl(rawUrl: string): boolean {
     if (isSharedMode.value || isGloballyLocked.value) return false
     const trimmed = rawUrl.trim()
@@ -390,7 +478,41 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     pushToast(
       'success',
       trimmed ? 'Shared sheet link saved' : 'Shared sheet link cleared',
-      trimmed ? 'All users can now click Open in OneDrive.' : undefined,
+      trimmed ? 'View Sheet now opens this OneDrive link directly.' : undefined,
+      2500,
+    )
+    return true
+  }
+
+  async function updateDefaultSheetViewUrl(rawUrl: string): Promise<boolean> {
+    if (isSharedMode.value || isGloballyLocked.value) return false
+    const trimmed = rawUrl.trim()
+    if (trimmed && !/^https:\/\/.+/i.test(trimmed)) {
+      pushToast('warning', 'Invalid link', 'OneDrive View-Only URL must start with https://')
+      return false
+    }
+    defaultSheetViewUrl.value = trimmed
+    persist(false)
+    if (shareApi.setDefaultServerSheetViewUrl && typeof globalThis.fetch === 'function') {
+      try {
+        const res = await shareApi.setDefaultServerSheetViewUrl({
+          defaultSheetViewUrl: trimmed,
+          creatorKey: ownerKey.value,
+          jiraIdentity: currentJiraIdentity(),
+        })
+        rememberCreatorKey(res.creatorKey)
+        defaultSheetViewUrl.value = res.defaultSheetViewUrl
+        persist(false)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to save default OneDrive link on server.'
+        pushToast('warning', 'Saved locally only', msg)
+        return true
+      }
+    }
+    pushToast(
+      'success',
+      trimmed ? 'Default OneDrive link saved' : 'Default OneDrive link cleared',
+      trimmed ? 'View Sheet now links directly to OneDrive for all reports.' : undefined,
       2500,
     )
     return true
@@ -531,6 +653,10 @@ export function createReportStore(options: ReportStoreOptions = {}) {
           selectedSpace: selectedSpace.value,
           selectedCompany: selectedCompany.value,
           jiraDateRange: jiraDateRange.value,
+          defaultSheetViewUrl: defaultSheetViewUrl.value || undefined,
+          cachedJiraSiteUrl: cachedJiraSiteUrl.value || undefined,
+          cachedJiraCompanies:
+            cachedJiraCompanies.value.length > 0 ? cachedJiraCompanies.value : undefined,
           reports: reports.value,
           oneDriveConfig: oneDriveConfig.value,
         },
@@ -1034,6 +1160,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     baseSharedRecords.value = []
     pendingDeletedRecordIds.clear()
     persist()
+    saveReportToServerQuietly(base)
     if (!isSharedMode.value && shareWebhookConfigured.value) {
       void fetchShareStatus()
     }
@@ -1130,6 +1257,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       })
       if (gen !== jiraFetchGeneration) return
       jiraTickets.value = firstPage.tickets
+      rememberDiscoveredJiraCompanies(extractCompaniesFromTickets(firstPage.tickets))
       syncImportedRecordCategories(firstPage.tickets)
     } catch (ticketErr) {
       if (gen !== jiraFetchGeneration) return
@@ -1184,6 +1312,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
           }
           if (added.length > 0) {
             jiraTickets.value = [...jiraTickets.value, ...added]
+            rememberDiscoveredJiraCompanies(extractCompaniesFromTickets(added))
             syncImportedRecordCategories(added)
           }
 
@@ -1252,7 +1381,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     }
 
     if (trimmed === 'ALL') {
-      selectedCompany.value = ''
+      selectedCompany.value = 'ALL'
       jiraCompanyScope.value = 'ALL'
       persist()
       if (jiraSession.value.status === 'connected') {
@@ -1279,13 +1408,15 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       }
       ok = true
     } else if (
-      !activeReport.value.clientName.trim() ||
-      (activeReport.value.records.length === 0 && !reportShareStatuses.value[activeReport.value.id]?.active)
+      !activeReport.value.clientName.trim() &&
+      activeReport.value.records.length === 0 &&
+      !reportShareStatuses.value[activeReport.value.id]?.active
     ) {
-      // Reuse the empty unshared report instead of creating ghost reports while browsing companies
+      // Only reuse the initial unnamed empty placeholder report; never overwrite another company's report
       activeReport.value.clientName = trimmed
       activeReport.value.updatedAt = new Date().toISOString()
       persist()
+      saveReportToServerQuietly(activeReport.value)
       ok = true
     } else {
       const created = createReport({
@@ -1367,6 +1498,16 @@ export function createReportStore(options: ReportStoreOptions = {}) {
         if (!isSharedMode.value) {
           void syncMyReportsFromServer()
         }
+        // Seed companies previously discovered from this same Jira site so scoped ticket fetches
+        // on refresh never drop previously seen companies from the dropdown
+        const normalizedSite = (info.siteUrl ?? '').trim().toLowerCase()
+        if (
+          normalizedSite &&
+          cachedJiraSiteUrl.value.toLowerCase() === normalizedSite &&
+          cachedJiraCompanies.value.length > 0
+        ) {
+          jiraCompanies.value = [...cachedJiraCompanies.value]
+        }
         const canResolveSpaceNow =
           selectedSpace.value === 'ALL' || jiraSpaces.value.length > 0
 
@@ -1374,24 +1515,9 @@ export function createReportStore(options: ReportStoreOptions = {}) {
           try {
             const meta = await jiraService.fetchMetadata({ forceRefresh: true })
             jiraSpaces.value = meta.spaces
-            jiraCompanies.value = meta.companies
-            // Clear stale company search strings that do not match any Jira company on an empty report
-            if (
-              selectedCompany.value &&
-              activeReport.value.records.length === 0 &&
-              meta.companies.length > 0 &&
-              !meta.companies.some((c) => c.toLowerCase() === selectedCompany.value.toLowerCase())
-            ) {
-              selectedCompany.value = ''
-              jiraCompanyScope.value = 'ALL'
-              if (activeReport.value.clientName && !meta.companies.some((c) => c.toLowerCase() === activeReport.value.clientName.toLowerCase())) {
-                activeReport.value.clientName = ''
-              }
-              persist()
-            }
+            rememberDiscoveredJiraCompanies(meta.companies, info.siteUrl)
           } catch {
             jiraSpaces.value = []
-            jiraCompanies.value = []
           }
         }
 
@@ -1738,6 +1864,22 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       }
 
       if (('unchanged' in res && res.unchanged) || !('report' in res)) {
+        if (typeof res === 'object' && res !== null) {
+          if ('defaultSheetViewUrl' in res && typeof res.defaultSheetViewUrl === 'string') {
+            defaultSheetViewUrl.value = res.defaultSheetViewUrl
+          }
+          if (
+            isSharedMode.value &&
+            sharedReport.value &&
+            'sheetViewUrl' in res &&
+            res.sheetViewUrl !== sharedReport.value.sheetViewUrl
+          ) {
+            sharedReport.value = {
+              ...sharedReport.value,
+              sheetViewUrl: res.sheetViewUrl || undefined,
+            }
+          }
+        }
         return false
       }
 
@@ -2034,7 +2176,9 @@ export function createReportStore(options: ReportStoreOptions = {}) {
         reports.value = mergedList
         if (!reports.value.some((r) => r.id === activeReportId.value)) {
           activeReportId.value = reports.value[0].id
-          selectedCompany.value = reports.value[0].clientName.trim()
+          if (!selectedCompany.value) {
+            selectedCompany.value = reports.value[0].clientName.trim()
+          }
         }
         ownerShareStatus.value = reportShareStatuses.value[activeReportId.value] ?? null
         persist(false)
@@ -2336,6 +2480,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     setJiraCompanyScope,
     updateReportMetadata,
     updateReportSheetViewUrl,
+    updateDefaultSheetViewUrl,
     deleteReport,
     checkJiraSession,
     refreshJiraTickets,

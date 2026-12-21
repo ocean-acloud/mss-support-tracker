@@ -10,6 +10,9 @@ export interface PersistedAppState {
   selectedSpace: string
   selectedCompany: string
   jiraDateRange?: JiraDateRange
+  defaultSheetViewUrl?: string
+  cachedJiraSiteUrl?: string
+  cachedJiraCompanies?: string[]
   reports: ReportDocument[]
   oneDriveConfig: OneDriveConfig
 }
@@ -112,10 +115,8 @@ export function loadPersistedState(storage: Storage | undefined = globalThis.loc
     const activeReportId =
       activeExists && parsed.activeReportId ? parsed.activeReportId : validReportsRaw[0].id
 
-    // Prune inactive 0-record ghost reports created from abandoned search queries
-    const validReports = validReportsRaw.filter(
-      (r) => r.id === activeReportId || r.records.length > 0,
-    )
+    // Keep all valid reports (including 0-record client reports created while selecting/adding companies)
+    const validReports = validReportsRaw
     const activeReport = validReports.find((r) => r.id === activeReportId)
 
     const selectedSpace =
@@ -133,6 +134,23 @@ export function loadPersistedState(storage: Storage | undefined = globalThis.loc
       VALID_DATE_RANGES.has(parsed.jiraDateRange as JiraDateRange)
         ? (parsed.jiraDateRange as JiraDateRange)
         : '90d'
+
+    const defaultSheetViewUrl =
+      typeof parsed.defaultSheetViewUrl === 'string' &&
+      /^https:\/\/.+/i.test(parsed.defaultSheetViewUrl.trim())
+        ? parsed.defaultSheetViewUrl.trim()
+        : undefined
+
+    const cachedJiraSiteUrl =
+      typeof parsed.cachedJiraSiteUrl === 'string' && parsed.cachedJiraSiteUrl.trim()
+        ? parsed.cachedJiraSiteUrl.trim()
+        : undefined
+
+    const cachedJiraCompanies = Array.isArray(parsed.cachedJiraCompanies)
+      ? parsed.cachedJiraCompanies
+          .filter((c): c is string => typeof c === 'string' && Boolean(c.trim()))
+          .map((c) => c.trim())
+      : undefined
 
     const defaultOD = createDefaultOneDriveConfig()
     const rawOD = parsed.oneDriveConfig
@@ -153,6 +171,9 @@ export function loadPersistedState(storage: Storage | undefined = globalThis.loc
       selectedSpace,
       selectedCompany,
       jiraDateRange,
+      defaultSheetViewUrl,
+      cachedJiraSiteUrl,
+      cachedJiraCompanies,
       reports: validReports,
       oneDriveConfig,
     }

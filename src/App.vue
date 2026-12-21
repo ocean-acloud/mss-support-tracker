@@ -176,6 +176,44 @@ function handleDeleteReport(reportId: string) {
     isReportSettingsOpen.value = false
   }
 }
+
+function handleOpenSharedSheet() {
+  if (store.isSharedMode.value) {
+    store.pushToast(
+      'info',
+      'OneDrive sheet link not set yet',
+      'Ask the report owner to attach the OneDrive View-Only link.',
+    )
+    return
+  }
+  isSharedSheetOpen.value = true
+}
+
+async function handleSaveSheetLinks(payload: {
+  defaultUrl: string
+  reportUrl: string
+  openAfter: boolean
+}) {
+  const prevDefault = store.defaultSheetViewUrl.value
+  const prevReport = store.activeReport.value.sheetViewUrl ?? ''
+
+  if (payload.defaultUrl !== prevDefault) {
+    const ok = await store.updateDefaultSheetViewUrl(payload.defaultUrl)
+    if (!ok) return
+  }
+  if (payload.reportUrl !== prevReport) {
+    const ok = store.updateReportSheetViewUrl(payload.reportUrl)
+    if (!ok) return
+  }
+
+  isSharedSheetOpen.value = false
+  if (payload.openAfter) {
+    const target = store.effectiveSheetViewUrl.value
+    if (target) {
+      window.open(target, '_blank', 'noopener,noreferrer')
+    }
+  }
+}
 </script>
 
 <template>
@@ -197,11 +235,12 @@ function handleDeleteReport(reportId: string) {
       :is-share-active="Boolean(store.ownerShareStatus.value?.active)"
       :share-status="store.shareStatus.value"
       :share-version="store.shareVersion.value"
+      :effective-sheet-view-url="store.effectiveSheetViewUrl.value"
       @select-space="store.selectSpace"
       @select-client="store.selectClient"
       @open-report-settings="isReportSettingsOpen = true"
       @open-share-dialog="openShareDialog"
-      @open-shared-sheet="isSharedSheetOpen = true"
+      @open-shared-sheet="handleOpenSharedSheet"
       @pull-shared-latest="() => store.loadSharedReport(undefined, true)"
       @open-add-record="openAddRecord"
       @export-excel="store.exportToExcel"
@@ -499,25 +538,23 @@ function handleDeleteReport(reportId: string) {
       :is-busy="Boolean(store.locks.isSyncingShare)"
       :default-folder-path="store.oneDriveConfig.value.folderPath"
       :default-sheet-view-url="store.defaultSheetViewUrl.value"
+      :effective-sheet-view-url="store.effectiveSheetViewUrl.value"
       @close="isShareDialogOpen = false"
       @generate="(passcode: string) => store.generateShareLink(passcode)"
       @regenerate="(passcode?: string) => store.regenerateShareLink(passcode)"
       @set-passcode="(passcode: string) => store.setSharePasscode(passcode)"
       @revoke="store.revokeShareLink"
       @save-sheet-view-url="store.updateReportSheetViewUrl"
+      @save-default-sheet-view-url="store.updateDefaultSheetViewUrl"
     />
 
     <SharedSheetViewerDialog
       :open="isSharedSheetOpen"
       :active-report="store.activeReport.value"
-      :total-time-formatted="store.liveTotalTimeFormatted.value"
-      :effective-sheet-view-url="store.effectiveSheetViewUrl.value"
       :default-sheet-view-url="store.defaultSheetViewUrl.value"
-      :is-shared-mode="store.isSharedMode.value"
-      :jira-site-url="store.jiraSession.value.siteUrl"
+      :folder-path="store.oneDriveConfig.value.folderPath"
       @close="isSharedSheetOpen = false"
-      @export-excel="store.exportToExcel"
-      @save-sheet-view-url="store.updateReportSheetViewUrl"
+      @save-links="handleSaveSheetLinks"
     />
 
     <ConfirmDialog

@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   buildServerReportExcel,
   checkIpRateLimit,
@@ -14,6 +14,8 @@ import {
   type ShareRecord,
   type SharedReportPayload,
 } from '../../api/_lib/shareStore'
+import shareIndexHandler from '../../api/share/index'
+import shareManageHandler from '../../api/share/manage'
 
 function makeMockReq(headers: Record<string, string> = {}): IncomingMessage {
   return {
@@ -212,5 +214,168 @@ describe('shareStore security primitives', () => {
     const combinedReq = makeMockReq({ cookie: cookieHeader })
     expect(verifyShareAuthCookie(combinedReq, recA)).toBe(true)
     expect(verifyShareAuthCookie(combinedReq, recB)).toBe(true)
+  })
+
+  it('persists creator defaultSheetViewUrl, serves it on share GET/sinceVersion, and preserves report.sheetViewUrl on merge', async () => {
+    const mergedWithLink = mergeSharedReports({
+      serverReport: {
+        id: 'rep-link',
+        clientName: 'Client Link',
+        reportPeriod: '2026-12',
+        title: 'Report',
+        records: [],
+        updatedAt: '2026-12-21T01:00:00Z',
+        sheetViewUrl: 'https://onedrive.live.com/view-report-xlsx',
+      },
+      incomingReport: {
+        id: 'rep-link',
+        clientName: 'Client Link',
+        reportPeriod: '2026-12',
+        title: 'Report',
+        records: [],
+        updatedAt: '2026-12-21T01:05:00Z',
+      },
+    })
+    expect(mergedWithLink.sheetViewUrl).toBe('https://onedrive.live.com/view-report-xlsx')
+
+    // Isolated in-memory Upstash Redis mock so local .mss-local-share.json is never touched
+    const kv = new Map<string, string>()
+    const sets = new Map<string, Set<string>>()
+    const origUrl = process.env.UPSTASH_REDIS_REST_URL
+    const origToken = process.env.UPSTASH_REDIS_REST_TOKEN
+    const origFetch = globalThis.fetch
+    process.env.UPSTASH_REDIS_REST_URL = 'https://mock-redis.local'
+    process.env.UPSTASH_REDIS_REST_TOKEN = 'mock-token'
+    globalThis.fetch = vi.fn(async (_url, init) => {
+      const args = JSON.parse(String(init?.body ?? '[]')) as string[]
+      const [cmd, key, val] = args
+      let result: unknown = null
+      if (cmd === 'GET') result = kv.get(key) ?? null
+      if (cmd === 'SET') {
+        kv.set(key, val)
+        result = 'OK'
+      }
+      if (cmd === 'DEL') {
+        kv.delete(key)
+        result = 1
+      }
+      if (cmd === 'SADD') {
+        const s = sets.get(key) ?? new Set<string>()
+        s.add(val)
+        sets.set(key, s)
+        result = 1
+      }
+      if (cmd === 'SMEMBERS') {
+        result = Array.from(sets.get(key) ?? [])
+      }
+      return new Response(JSON.stringify({ result }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }) as typeof fetch
+
+    const invokeHandler = async (
+      handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>,
+      reqInput: { method: string; url: string; headers?: Record<string, string>; body?: unknown },
+    ) => {
+      let statusCode = 200
+      let rawBody = ''
+      const headers = new Map<string, string | string[]>()
+      const req = {
+        method: reqInput.method,
+        url: reqInput.url,
+        headers: reqInput.headers ?? {},
+        body: reqInput.body,
+        socket: { remoteAddress: '127.0.0.1' },
+      } as unknown as IncomingMessage
+      const res = {
+        get statusCode() {
+          return statusCode
+        },
+        set statusCode(code: number) {
+          statusCode = code
+        },
+        getHeader(name: string) {
+          return headers.get(name.toLowerCase())
+        },
+        setHeader(name: string, value: string | string[]) {
+          headers.set(name.toLowerCase(), value)
+        },
+        end(chunk?: string) {
+          rawBody += chunk ?? ''
+        },
+      } as unknown as ServerResponse
+      await handler(req, res)
+      return { statusCode, data: JSON.parse(rawBody || '{}') as Record<string, unknown> }
+    }
+
+    try {
+      const creatorKey = 'ck_testowner1234567890abcdef'
+      const report = {
+        id: 'rep-sheet-1',
+        clientName: 'Client Sheet',
+        reportPeriod: '2026-12',
+        title: 'Sheet Report',
+        records: [],
+        updatedAt: '2026-12-21T02:00:00Z',
+        sheetViewUrl: 'https://onedrive.live.com/direct-xlsx',
+      }
+
+      const created = await invokeHandler(shareManageHandler, {
+        method: 'POST',
+        url: '/api/share/manage',
+        headers: { 'x-creator-key': creatorKey },
+        body: { action: 'create', reportId: report.id, report },
+      })
+      expect(created.statusCode).toBe(200)
+      const token = String(created.data.token)
+
+      const savedDefault = await invokeHandler(shareManageHandler, {
+        method: 'POST',
+        url: '/api/share/manage',
+        headers: { 'x-creator-key': creatorKey },
+        body: {
+          action: 'setDefaultSheetViewUrl',
+          defaultSheetViewUrl: 'https://onedrive.live.com/mss-reports-folder',
+        },
+      })
+      expect(savedDefault.statusCode).toBe(200)
+      expect(savedDefault.data.defaultSheetViewUrl).toBe(
+        'https://onedrive.live.com/mss-reports-folder',
+      )
+
+      // Lightweight sinceVersion poll returns both defaultSheetViewUrl and report sheetViewUrl
+      const pollRes = await invokeHandler(shareIndexHandler, {
+        method: 'GET',
+        url: `/api/share?token=${encodeURIComponent(token)}&sinceVersion=${String(created.data.version)}`,
+      })
+      expect(pollRes.statusCode).toBe(200)
+      expect(pollRes.data.unchanged).toBe(true)
+      expect(pollRes.data.defaultSheetViewUrl).toBe(
+        'https://onedrive.live.com/mss-reports-folder',
+      )
+      expect(pollRes.data.sheetViewUrl).toBe('https://onedrive.live.com/direct-xlsx')
+
+      // Guest PUT trying to drop sheetViewUrl keeps the owner's sheetViewUrl intact
+      const putRes = await invokeHandler(shareIndexHandler, {
+        method: 'PUT',
+        url: `/api/share?token=${encodeURIComponent(token)}`,
+        body: {
+          expectedVersion: created.data.version,
+          report: { ...report, sheetViewUrl: undefined },
+          skipOneDriveFlow: true,
+        },
+      })
+      expect(putRes.statusCode).toBe(200)
+      expect((putRes.data.report as { sheetViewUrl?: string }).sheetViewUrl).toBe(
+        'https://onedrive.live.com/direct-xlsx',
+      )
+    } finally {
+      if (origUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL
+      else process.env.UPSTASH_REDIS_REST_URL = origUrl
+      if (origToken === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN
+      else process.env.UPSTASH_REDIS_REST_TOKEN = origToken
+      globalThis.fetch = origFetch
+    }
   })
 })

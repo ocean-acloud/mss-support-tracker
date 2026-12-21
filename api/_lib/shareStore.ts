@@ -42,6 +42,7 @@ export interface ShareRecord {
   sessionSecret: string
   creatorHash?: string
   jiraOwnerHash?: string
+  defaultSheetViewUrl?: string
 }
 
 interface PasscodeAttemptRecord {
@@ -54,6 +55,8 @@ interface LocalStoreFile {
   tokens: Record<string, string>
   ownerReports?: Record<string, string[]>
   passcodeAttempts?: Record<string, PasscodeAttemptRecord>
+  defaultSheetViewUrls?: Record<string, string>
+  localDefaultSheetViewUrl?: string
   localTeamsWebhookUrl?: string
   localFolderPath?: string
 }
@@ -138,6 +141,8 @@ async function readLocalStore(): Promise<LocalStoreFile> {
       tokens: parsed.tokens ?? {},
       ownerReports: parsed.ownerReports ?? {},
       passcodeAttempts: parsed.passcodeAttempts ?? {},
+      defaultSheetViewUrls: parsed.defaultSheetViewUrls ?? {},
+      localDefaultSheetViewUrl: parsed.localDefaultSheetViewUrl,
       localTeamsWebhookUrl: parsed.localTeamsWebhookUrl,
       localFolderPath: parsed.localFolderPath,
     }
@@ -646,9 +651,82 @@ export async function deleteShareRecord(reportId: string): Promise<void> {
   await unregisterReportForCreator(reportId, existing.creatorHash, existing.jiraOwnerHash)
 }
 
+export function isValidHttpsUrl(raw: string | undefined): string {
+  const trimmed = typeof raw === 'string' ? raw.trim() : ''
+  return /^https:\/\/.+/i.test(trimmed) ? trimmed : ''
+}
+
 export function getDefaultOneDriveViewUrl(): string {
-  const raw = process.env.ONEDRIVE_VIEW_URL?.trim() || ''
-  return /^https:\/\/.+/i.test(raw) ? raw : ''
+  return isValidHttpsUrl(process.env.ONEDRIVE_VIEW_URL)
+}
+
+export async function getEffectiveDefaultSheetViewUrl(
+  creatorHash?: string,
+  record?: ShareRecord | null,
+): Promise<string> {
+  if (getUpstashConfig()) {
+    if (creatorHash) {
+      const saved = await upstashCommand(['GET', `mss:sheeturl:${creatorHash}`])
+      const validSaved = isValidHttpsUrl(typeof saved === 'string' ? saved : undefined)
+      if (validSaved) return validSaved
+    }
+    const fromRecord = isValidHttpsUrl(record?.defaultSheetViewUrl)
+    if (fromRecord) return fromRecord
+    return getDefaultOneDriveViewUrl()
+  }
+
+  const local = await readLocalStore()
+  if (creatorHash) {
+    const byCreator = isValidHttpsUrl(local.defaultSheetViewUrls?.[creatorHash])
+    if (byCreator) return byCreator
+  }
+  const fromRecord = isValidHttpsUrl(record?.defaultSheetViewUrl)
+  if (fromRecord) return fromRecord
+  const localDefault = isValidHttpsUrl(local.localDefaultSheetViewUrl)
+  if (localDefault) return localDefault
+  return getDefaultOneDriveViewUrl()
+}
+
+export async function setCreatorDefaultSheetViewUrl(
+  creatorHash: string,
+  url: string,
+): Promise<string> {
+  const trimmed = url.trim()
+  if (trimmed && !/^https:\/\/.+/i.test(trimmed)) {
+    throw new Error('OneDrive View-Only URL must start with https://')
+  }
+  const valid = isValidHttpsUrl(trimmed)
+
+  if (getUpstashConfig()) {
+    if (valid) {
+      await upstashCommand(['SET', `mss:sheeturl:${creatorHash}`, valid])
+    } else {
+      await upstashCommand(['DEL', `mss:sheeturl:${creatorHash}`])
+    }
+  } else {
+    const local = await readLocalStore()
+    local.defaultSheetViewUrls = local.defaultSheetViewUrls ?? {}
+    if (valid) {
+      local.defaultSheetViewUrls[creatorHash] = valid
+      local.localDefaultSheetViewUrl = valid
+    } else {
+      delete local.defaultSheetViewUrls[creatorHash]
+      delete local.localDefaultSheetViewUrl
+    }
+    await writeLocalStore(local)
+  }
+
+  // Propagate immediately to all existing reports owned by this creator so active #share= links inherit it
+  const ownedRecords = await listReportsForCreator({ creatorHash })
+  for (const rec of ownedRecords) {
+    const nextRec: ShareRecord = {
+      ...rec,
+      defaultSheetViewUrl: valid || undefined,
+    }
+    await saveShareRecord(nextRec)
+  }
+
+  return valid
 }
 
 export async function getServerTeamsWebhook(): Promise<{ url: string; folderPath: string } | null> {
@@ -1052,6 +1130,7 @@ export function mergeSharedReports(params: {
     title: params.incomingReport.title?.trim() || params.serverReport.title,
     records: mergedRecords,
     updatedAt: params.nowIso ?? new Date().toISOString(),
+    sheetViewUrl: params.serverReport.sheetViewUrl || params.incomingReport.sheetViewUrl || undefined,
   }
 }
 

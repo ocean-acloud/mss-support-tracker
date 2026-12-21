@@ -414,4 +414,110 @@ describe('useReportStore', () => {
     expect(store2.jiraDateRange.value).toBe('30d')
     store2.dispose()
   })
+
+  it('persists 0-record client reports, ticket-only companies, and ALL selection across refresh', async () => {
+    const storage = createMemoryStorage()
+    const jiraService = new JiraSessionService({
+      async getSession() {
+        return {
+          status: 'connected',
+          userDisplayName: 'Test User',
+          siteUrl: 'https://test.atlassian.net',
+        }
+      },
+      async fetchMetadata() {
+        return {
+          spaces: [{ key: 'MSS', name: 'MSS Service Desk' }],
+          companies: ['Company Alpha', 'Company Beta'],
+        }
+      },
+      async fetchTickets() {
+        return []
+      },
+      async fetchTicketsPage(opts) {
+        if (opts?.company === 'Company Beta') {
+          return {
+            tickets: [
+              {
+                key: 'MSS-901',
+                summary: 'Beta ticket',
+                space: 'MSS Service Desk',
+                spaceKey: 'MSS',
+                company: 'Company Beta',
+                companies: ['Company Beta'],
+                reporter: 'Alex',
+                assignee: 'Marcus',
+                status: 'Open',
+                serviceType: 'Incident',
+                category: 'Network',
+                subCategory: 'VPN',
+                application: '',
+                priority: 'High',
+                updatedAt: '2026-12-21T00:00:00Z',
+              },
+            ],
+            nextPageToken: null,
+            isLast: true,
+            activeJql: '',
+            companyScoped: true,
+          }
+        }
+        return {
+          tickets: [
+            {
+              key: 'MSS-900',
+              summary: 'Ticket-only company',
+              space: 'MSS Service Desk',
+              spaceKey: 'MSS',
+              company: 'Company Gamma',
+              companies: ['Company Gamma'],
+              reporter: 'Alex',
+              assignee: 'Marcus',
+              status: 'Open',
+              serviceType: 'Incident',
+              category: 'M365',
+              subCategory: 'Exchange Online',
+              application: '',
+              priority: 'Medium',
+              updatedAt: '2026-12-21T00:00:00Z',
+            },
+          ],
+          nextPageToken: null,
+          isLast: true,
+          activeJql: '',
+          companyScoped: false,
+        }
+      },
+    })
+
+    const store1 = createReportStore({ storage, jiraService, shareClient: {} })
+    await store1.checkJiraSession()
+    // Company Gamma discovered from ticket search (not in meta.companies)
+    expect(store1.availableClients.value).toEqual(['Company Alpha', 'Company Beta', 'Company Gamma'])
+
+    // Select Company Alpha (0 records), then Company Beta (0 records) -> neither overwritten or dropped
+    expect(store1.selectClient('Company Alpha')).toBe(true)
+    expect(store1.selectClient('Company Beta')).toBe(true)
+    expect(store1.reports.value.map((r) => r.clientName)).toEqual(['Company Alpha', 'Company Beta'])
+    expect(store1.selectedCompany.value).toBe('Company Beta')
+    store1.dispose()
+
+    // Simulate page refresh while Company Beta is active and ticket fetch is scoped to Company Beta
+    const store2 = createReportStore({ storage, jiraService, shareClient: {} })
+    expect(store2.reports.value.map((r) => r.clientName)).toEqual(['Company Alpha', 'Company Beta'])
+    expect(store2.selectedCompany.value).toBe('Company Beta')
+    await store2.checkJiraSession()
+    expect(store2.availableClients.value).toEqual(['Company Alpha', 'Company Beta', 'Company Gamma'])
+    expect(store2.selectedCompany.value).toBe('Company Beta')
+
+    // Switching to ALL persists explicitly as 'ALL' across refresh
+    expect(store2.selectClient('ALL')).toBe(true)
+    expect(store2.selectedCompany.value).toBe('ALL')
+    store2.dispose()
+
+    const store3 = createReportStore({ storage, jiraService, shareClient: {} })
+    expect(store3.selectedCompany.value).toBe('ALL')
+    expect(store3.reports.value.map((r) => r.clientName)).toEqual(['Company Alpha', 'Company Beta'])
+    store3.dispose()
+  })
 })
