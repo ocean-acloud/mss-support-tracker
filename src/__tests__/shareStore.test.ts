@@ -432,12 +432,73 @@ describe('share link lifecycle, passcode auth & 2-way sync', () => {
           records: [expect.objectContaining({ itemApplication: 'Exchange Online' })],
         }),
       }),
-      '',
+      expect.stringMatching(/^ck_/),
     )
     expect(store.isAutoSyncingOneDrive.value).toBe(false)
     expect(store.isGloballyLocked.value).toBe(false)
     expect(store.activeLockLabel.value).toBeNull()
     store.dispose()
+  })
+
+  it('restores a creator reports and share statuses across a fresh browser session without any secret', async () => {
+    const savedReport: ReportDocument = {
+      id: 'rep-server-1',
+      clientName: 'Northwind Holdings',
+      reportPeriod: '2026-12',
+      title: 'Monthly MSS Support Service Report',
+      updatedAt: '2026-12-21T08:00:00Z',
+      records: [
+        {
+          id: 'rec-1',
+          serviceType: 'Incident',
+          category: 'M365',
+          subCategory: 'Exchange Online',
+          taskDescription: 'Restore mailbox delegation',
+          itemApplication: 'Exchange',
+          engineer: 'Ocean',
+          minutes: 40,
+          ticketNo: 'MSS-5001',
+          timerStartedAt: null,
+          createdAt: '2026-12-21T08:00:00Z',
+          updatedAt: '2026-12-21T08:00:00Z',
+        },
+      ],
+    }
+
+    const freshStore = createReportStore({
+      storage: createMemoryStorage(),
+      shareClient: {
+        async listMyServerReports() {
+          return {
+            creatorKey: 'ck_persisted_creator_1234567890',
+            webhookConfigured: true,
+            items: [
+              {
+                report: savedReport,
+                status: {
+                  exists: true,
+                  active: true,
+                  token: 'tk_restored_1',
+                  version: 4,
+                  updatedAt: '2026-12-21T08:00:00Z',
+                  hasPasscode: false,
+                  webhookConfigured: true,
+                  requiresOwnerKey: false,
+                },
+              },
+            ],
+          }
+        },
+      },
+    })
+
+    await freshStore.syncMyReportsFromServer()
+    expect(freshStore.reports.value).toHaveLength(1)
+    expect(freshStore.activeReport.value.clientName).toBe('Northwind Holdings')
+    expect(freshStore.reportShareStatuses.value['rep-server-1']?.active).toBe(true)
+    expect(freshStore.ownerShareStatus.value?.version).toBe(4)
+    expect(freshStore.shareWebhookConfigured.value).toBe(true)
+    freshStore.dispose()
   })
 
   it('live-syncs record updates, timers, passcode changes, passcode removal, and revoke with toasts', async () => {

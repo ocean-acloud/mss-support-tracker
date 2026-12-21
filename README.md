@@ -8,7 +8,8 @@ Single-page Vue 3 + TypeScript + Headless UI web application for tracking Manage
 - **Time Tracking & Smart Locking:** Per-record Start/Stop timers with exact second remainder rollover (`h:mm`), inline `Time Spent` and `Item / Application` editing, reload recovery via `localStorage`, and strict global UI locking while saving, exporting, or syncing.
 - **Live Shared Reports & Concurrent Merge:** Hash-based `#share=<token>` links with optional salted `scrypt` passcode/PIN (`HttpOnly; SameSite=Strict; Secure` cookie), instant revoke/regenerate invalidation, per-IP rate limiting, server-side 3-way record- and field-level merge, cross-tab `BroadcastChannel` + 3s live polling, and live toast notifications.
 - **Strictly Limited Shared View:** Shared links hide Jira Tickets, Analytics, and the Jira session banner, displaying only the collaborative Report & Time Log table.
-- **Excel Export & Automatic OneDrive Sync:** Preserves all 9 report columns (`No.`, `Service Type`, `Category`, `Sub-Category`, `Task Description`, `Item / Application`, `Engineer`, `Time Spent (h:mm)`, `Ticket No`), auto-fits column widths, embeds Jira hyperlinks, and pushes updates through a server-hidden Power Automate Teams Webhook URL.
+- **My Reports & Live Shared Links:** Any user can create and own their own reports with zero secret setup (tracked automatically via a persistent per-creator key cookie + optional Jira account identity binding). Open **My Reports** to switch between saved reports, manage share links, or delete reports even after switching Spaces or returning in a new session.
+- **Read-Only Excel Output & Automatic OneDrive Sync:** Preserves all 9 report columns (`No.`, `Service Type`, `Category`, `Sub-Category`, `Task Description`, `Item / Application`, `Engineer`, `Time Spent (h:mm)`, `Ticket No`), auto-fits column widths, embeds Jira hyperlinks, adds worksheet read-only protection, and pushes updates through a server-hidden Power Automate Teams Webhook URL. Share your OneDrive `/MSS-Reports` folder as **View-Only** so everyone views the live Excel file while edits go safely through the app.
 - **Analytics (Owner Workspace):** Live Chart.js breakdowns by Category, Engineer, and Item / Application or Ticket.
 
 ## Local Development
@@ -25,7 +26,6 @@ Fill in `.env.local` as needed:
 |---|---|
 | `TEAMS_WEBHOOK_URL` | Non-premium Power Automate Teams Webhook HTTP URL |
 | `ONEDRIVE_FOLDER_PATH` | Target OneDrive folder (default: `/MSS-Reports`, auto-created by OneDrive) |
-| `OWNER_SECRET` | Secret required by `/api/share/manage` to manage share links and owner pushes |
 | `UPSTASH_REDIS_REST_URL` | Optional locally (uses `.mss-local-share.json`); required on Vercel |
 | `UPSTASH_REDIS_REST_TOKEN` | Optional locally; required on Vercel |
 
@@ -58,7 +58,6 @@ No separate backend server is required. Vercel deploys the Vite SPA (`dist/`) an
 3. Under **Settings -> Environment Variables**, add:
    - `TEAMS_WEBHOOK_URL`
    - `ONEDRIVE_FOLDER_PATH` (e.g. `/MSS-Reports`)
-   - `OWNER_SECRET` (strong random string)
 4. Trigger a deploy / redeploy.
 
 ## Scripts

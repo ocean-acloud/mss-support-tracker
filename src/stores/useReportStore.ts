@@ -11,13 +11,16 @@ import {
   SharePasscodeRequiredError,
   ShareRevokedError,
   createShareLink as apiCreateShareLink,
+  deleteOwnerServerReport as apiDeleteOwnerServerReport,
   fetchSharedReport as apiFetchSharedReport,
   fetchSharedReportIfChanged as apiFetchSharedReportIfChanged,
   getShareStatus as apiGetShareStatus,
+  listMyServerReports as apiListMyServerReports,
   pushServerOneDriveReport as apiPushServerOneDriveReport,
   pushSharedReport as apiPushSharedReport,
   regenerateShareLink as apiRegenerateShareLink,
   revokeShareLink as apiRevokeShareLink,
+  saveOwnerServerReport as apiSaveOwnerServerReport,
   setLocalServerWebhook as apiSetLocalServerWebhook,
   updateSharePasscode as apiUpdateSharePasscode,
   verifySharedPasscode as apiVerifySharedPasscode,
@@ -47,6 +50,9 @@ import { accumulateElapsedTime, formatMinutes, sumMinutes } from '../utils/time'
 
 export interface ShareClient {
   getShareStatus: typeof apiGetShareStatus
+  listMyServerReports?: typeof apiListMyServerReports
+  saveOwnerServerReport?: typeof apiSaveOwnerServerReport
+  deleteOwnerServerReport?: typeof apiDeleteOwnerServerReport
   createShareLink: typeof apiCreateShareLink
   regenerateShareLink: typeof apiRegenerateShareLink
   updateSharePasscode: typeof apiUpdateSharePasscode
@@ -103,6 +109,15 @@ export function createReportStore(options: ReportStoreOptions = {}) {
   const injectedExcelDownloader = options.excelDownloader
   const shareApi: ShareClient = {
     getShareStatus: options.shareClient?.getShareStatus ?? apiGetShareStatus,
+    listMyServerReports:
+      options.shareClient?.listMyServerReports ??
+      (options.shareClient ? undefined : apiListMyServerReports),
+    saveOwnerServerReport:
+      options.shareClient?.saveOwnerServerReport ??
+      (options.shareClient ? undefined : apiSaveOwnerServerReport),
+    deleteOwnerServerReport:
+      options.shareClient?.deleteOwnerServerReport ??
+      (options.shareClient ? undefined : apiDeleteOwnerServerReport),
     createShareLink: options.shareClient?.createShareLink ?? apiCreateShareLink,
     regenerateShareLink: options.shareClient?.regenerateShareLink ?? apiRegenerateShareLink,
     updateSharePasscode: options.shareClient?.updateSharePasscode ?? apiUpdateSharePasscode,
@@ -148,7 +163,32 @@ export function createReportStore(options: ReportStoreOptions = {}) {
   const shareUpdatedAt = ref<string | null>(null)
   const deferredRemoteSnapshot = ref<SharedReportSnapshot | null>(null)
   const ownerShareStatus = ref<ShareManageStatus | null>(null)
-  const ownerKey = ref<string>(storage?.getItem('mss_owner_key') ?? '')
+  const reportShareStatuses = ref<Record<string, ShareManageStatus>>({})
+
+  function loadOrCreateCreatorKey(): string {
+    const existing = (storage?.getItem('mss_creator_key') ?? '').trim()
+    if (/^ck_[A-Za-z0-9_-]{20,80}$/.test(existing)) {
+      return existing
+    }
+    const bytes = new Uint8Array(24)
+    if (typeof globalThis.crypto !== 'undefined' && globalThis.crypto.getRandomValues) {
+      globalThis.crypto.getRandomValues(bytes)
+    } else {
+      for (let i = 0; i < bytes.length; i++) {
+        bytes[i] = Math.floor(Math.random() * 256)
+      }
+    }
+    const encoded = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('').slice(0, 32)
+    const generated = `ck_${encoded}`
+    try {
+      storage?.setItem('mss_creator_key', generated)
+    } catch {
+      // Ignore storage unavailable errors
+    }
+    return generated
+  }
+
+  const ownerKey = ref<string>(loadOrCreateCreatorKey())
   const isAutoSyncingOneDrive = ref<boolean>(false)
   const baseSharedRecords = ref<SupportRecord[]>([])
   const pendingDeletedRecordIds = new Set<string>()
@@ -180,7 +220,6 @@ export function createReportStore(options: ReportStoreOptions = {}) {
   let deferredToastVersion = 0
   const isSyncingSharedInFlight = ref<boolean>(false)
   let isPollingShare = false
-  let hasPromptedOwnerKeyForAutoSync = false
   let jiraFetchGeneration = 0
   let lastCompleteFetchKey = ''
 
@@ -312,22 +351,46 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     return JSON.parse(JSON.stringify(recs)) as SupportRecord[]
   }
 
+  function currentJiraIdentity(): string | undefined {
+    if (jiraSession.value.status !== 'connected') return undefined
+    const user = (jiraSession.value.userEmail || jiraSession.value.userDisplayName || '').trim().toLowerCase()
+    const site = (jiraSession.value.siteUrl || '').trim().toLowerCase()
+    if (!user || !site) return undefined
+    return `${user}::${site}`
+  }
+
+  function rememberCreatorKey(key: string | undefined) {
+    if (!key || !/^ck_[A-Za-z0-9_-]{20,80}$/.test(key)) return
+    ownerKey.value = key
+    try {
+      storage?.setItem('mss_creator_key', key)
+    } catch {
+      // Ignore storage unavailable errors
+    }
+  }
+
+  function setReportStatus(reportId: string, status: ShareManageStatus) {
+    if (status.creatorKey) {
+      rememberCreatorKey(status.creatorKey)
+    }
+    reportShareStatuses.value = {
+      ...reportShareStatuses.value,
+      [reportId]: status,
+    }
+    if (reportId === activeReport.value.id) {
+      ownerShareStatus.value = status
+    }
+  }
+
   function canAutoPushUnsharedToOneDrive(): boolean {
     if (isSharedMode.value) return false
     if (ownerShareStatus.value?.active && ownerShareStatus.value.token) return false
 
+    if (shareApi.saveOwnerServerReport) {
+      return true
+    }
+
     if (!oneDriveConfig.value.enabled && shareWebhookConfigured.value) {
-      if (ownerShareStatus.value?.requiresOwnerKey) {
-        if (!ownerKey.value.trim() && !hasPromptedOwnerKeyForAutoSync) {
-          hasPromptedOwnerKeyForAutoSync = true
-          pushToast(
-            'info',
-            'Enter Owner Secret for OneDrive auto-sync',
-            'Open Share and save your OWNER_SECRET once so every save updates OneDrive automatically.',
-          )
-        }
-        return false
-      }
       return true
     }
 
@@ -360,6 +423,23 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     try {
       const fileName = buildReportFileName(targetReport, oneDriveConfig.value.fileNamePrefix)
       const reportTotal = formatMinutes(sumMinutes(targetReport.records))
+
+      if (shareApi.saveOwnerServerReport && !oneDriveConfig.value.enabled) {
+        const res = await shareApi.saveOwnerServerReport({
+          report: targetReport,
+          fileName,
+          totalTime: reportTotal,
+          creatorKey: ownerKey.value,
+          jiraIdentity: currentJiraIdentity(),
+        })
+        rememberCreatorKey(res.creatorKey)
+        if (res.synced) {
+          pushToast('success', 'Auto-saved to OneDrive', fileName, 2500)
+        } else {
+          pushToast('success', 'Saved to My Reports', targetReport.clientName || fileName, 2000)
+        }
+        return
+      }
 
       if (!oneDriveConfig.value.enabled && shareWebhookConfigured.value) {
         await shareApi.pushServerOneDriveReport(
@@ -1201,10 +1281,24 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       return false
     }
     reports.value = reports.value.filter((r) => r.id !== reportId)
+    const nextStatuses = { ...reportShareStatuses.value }
+    delete nextStatuses[reportId]
+    reportShareStatuses.value = nextStatuses
     if (activeReportId.value === reportId) {
       activeReportId.value = reports.value[0].id
       selectedCompany.value = reports.value[0].clientName.trim()
-      ownerShareStatus.value = null
+      ownerShareStatus.value = reportShareStatuses.value[reports.value[0].id] ?? null
+    }
+    if (!isSharedMode.value && shareApi.deleteOwnerServerReport) {
+      void shareApi
+        .deleteOwnerServerReport({
+          reportId,
+          creatorKey: ownerKey.value,
+          jiraIdentity: currentJiraIdentity(),
+        })
+        .catch(() => {
+          // Ignore best-effort remote delete failure
+        })
     }
     persist()
     ensureTickerRunning()
@@ -1222,6 +1316,9 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       const info = await jiraService.getSession()
       jiraSession.value = info
       if (info.status === 'connected') {
+        if (!isSharedMode.value) {
+          void syncMyReportsFromServer()
+        }
         const canResolveSpaceNow =
           selectedSpace.value === 'ALL' || jiraSpaces.value.length > 0
 
@@ -1466,22 +1563,9 @@ export function createReportStore(options: ReportStoreOptions = {}) {
   }
 
   function setOwnerKey(key: string) {
-    ownerKey.value = key.trim()
-    try {
-      if (ownerKey.value) {
-        storage?.setItem('mss_owner_key', ownerKey.value)
-      } else {
-        storage?.removeItem('mss_owner_key')
-      }
-    } catch {
-      // Ignore storage unavailable errors
-    }
+    rememberCreatorKey(key.trim())
     if (!isSharedMode.value) {
-      void fetchShareStatus().then((status) => {
-        if (status && !status.requiresOwnerKey) {
-          hasPromptedOwnerKeyForAutoSync = false
-        }
-      })
+      void fetchShareStatus()
     }
   }
 
@@ -1847,11 +1931,63 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     }
   }
 
+  async function syncMyReportsFromServer(): Promise<void> {
+    if (isSharedMode.value || !shareApi.listMyServerReports) return
+    try {
+      const res = await shareApi.listMyServerReports({
+        creatorKey: ownerKey.value,
+        jiraIdentity: currentJiraIdentity(),
+      })
+      rememberCreatorKey(res.creatorKey)
+      shareWebhookConfigured.value = res.webhookConfigured
+      if (!Array.isArray(res.items) || res.items.length === 0) {
+        return
+      }
+
+      const nextStatuses = { ...reportShareStatuses.value }
+      const byId = new Map(reports.value.map((r, idx) => [r.id, { report: r, idx }]))
+      const hasOnlyEmptyPlaceholder =
+        reports.value.length === 1 &&
+        !reports.value[0].clientName.trim() &&
+        reports.value[0].records.length === 0
+
+      let mergedList = hasOnlyEmptyPlaceholder ? [] : [...reports.value]
+      for (const item of res.items) {
+        nextStatuses[item.report.id] = item.status
+        const existingEntry = hasOnlyEmptyPlaceholder ? undefined : byId.get(item.report.id)
+        if (!existingEntry) {
+          mergedList.push(item.report)
+        } else if ((item.report.updatedAt || '') > (existingEntry.report.updatedAt || '')) {
+          mergedList[existingEntry.idx] = item.report
+        }
+      }
+
+      reportShareStatuses.value = nextStatuses
+      if (mergedList.length > 0) {
+        reports.value = mergedList
+        if (!reports.value.some((r) => r.id === activeReportId.value)) {
+          activeReportId.value = reports.value[0].id
+          selectedCompany.value = reports.value[0].clientName.trim()
+        }
+        ownerShareStatus.value = reportShareStatuses.value[activeReportId.value] ?? null
+        persist(false)
+        ensureTickerRunning()
+      }
+    } catch {
+      // Ignore offline/initial sync errors
+    }
+  }
+
   async function fetchShareStatus(): Promise<ShareManageStatus | null> {
     if (isSharedMode.value) return null
     try {
-      const status = await shareApi.getShareStatus(activeReport.value.id, ownerKey.value)
-      ownerShareStatus.value = status
+      const status = await shareApi.getShareStatus(
+        activeReport.value.id,
+        ownerKey.value,
+        undefined,
+        currentJiraIdentity(),
+      )
+      setReportStatus(activeReport.value.id, status)
       shareWebhookConfigured.value = status.webhookConfigured
       if (status.active && status.token && status.version > 0) {
         void pollSharedReportIfIdle(true)
@@ -1886,8 +2022,10 @@ export function createReportStore(options: ReportStoreOptions = {}) {
         ownerKey.value,
         passcode,
         { fileName, totalTime: totalTimeFormatted.value },
+        undefined,
+        currentJiraIdentity(),
       )
-      ownerShareStatus.value = status
+      setReportStatus(activeReport.value.id, status)
       shareWebhookConfigured.value = status.webhookConfigured
       baseSharedRecords.value = cloneRecordsSnapshot(activeReport.value.records)
       pendingDeletedRecordIds.clear()
@@ -1913,8 +2051,10 @@ export function createReportStore(options: ReportStoreOptions = {}) {
         ownerKey.value,
         passcode,
         { fileName, totalTime: totalTimeFormatted.value },
+        undefined,
+        currentJiraIdentity(),
       )
-      ownerShareStatus.value = status
+      setReportStatus(activeReport.value.id, status)
       shareWebhookConfigured.value = status.webhookConfigured
       baseSharedRecords.value = cloneRecordsSnapshot(activeReport.value.records)
       pendingDeletedRecordIds.clear()
@@ -1943,7 +2083,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
         passcode,
         ownerKey.value,
       )
-      ownerShareStatus.value = status
+      setReportStatus(activeReport.value.id, status)
       notifySharePeers()
       pushToast(
         'success',
@@ -1965,7 +2105,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     locks.isSyncingShare = true
     try {
       const status = await shareApi.revokeShareLink(activeReport.value.id, ownerKey.value)
-      ownerShareStatus.value = status
+      setReportStatus(activeReport.value.id, status)
       notifySharePeers()
       pushToast('info', 'Share link revoked', 'Shared access has been disabled.')
       return true
@@ -2100,6 +2240,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     shareUpdatedAt,
     shareWebhookConfigured,
     ownerShareStatus,
+    reportShareStatuses,
     ownerKey,
     jiraSession,
     jiraTickets,
@@ -2139,6 +2280,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     pollSharedReportIfIdle,
     flushDeferredRemoteSnapshot,
     syncLocationHash,
+    syncMyReportsFromServer,
     fetchShareStatus,
     generateShareLink,
     regenerateShareLink,

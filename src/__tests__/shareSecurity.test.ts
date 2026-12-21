@@ -194,10 +194,15 @@ describe('shareStore security primitives', () => {
     }
 
     let cookieHeader = ''
+    let rawHeader: string[] = []
     const makeRes = () =>
       ({
-        setHeader(_name: string, val: string) {
-          cookieHeader = val.split(';')[0]
+        getHeader() {
+          return rawHeader.length > 0 ? rawHeader : undefined
+        },
+        setHeader(_name: string, val: string | string[]) {
+          rawHeader = Array.isArray(val) ? val : [val]
+          cookieHeader = rawHeader.map((entry) => entry.split(';')[0]).join('; ')
         },
       }) as unknown as ServerResponse
 

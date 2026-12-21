@@ -159,11 +159,16 @@ const emit = defineEmits<{
             type="button"
             :disabled="isGloballyLocked"
             class="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-600 disabled:cursor-not-allowed disabled:opacity-50"
-            title="Report metadata and saved client reports"
+            title="Manage all your saved reports, switch clients, or open share settings"
             @click="emit('openReportSettings')"
           >
             <Settings2 class="h-4 w-4 text-slate-500" aria-hidden="true" />
-            <span class="hidden sm:inline">Report Setup</span>
+            <span class="hidden sm:inline">My Reports</span>
+            <span
+              class="rounded-full bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-700 tabular-nums"
+            >
+              {{ reports.length }}
+            </span>
           </button>
         </div>
       </div>

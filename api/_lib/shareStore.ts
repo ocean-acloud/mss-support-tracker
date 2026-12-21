@@ -39,6 +39,8 @@ export interface ShareRecord {
   updatedAt: string
   passcodeHash?: string
   sessionSecret: string
+  creatorHash?: string
+  jiraOwnerHash?: string
 }
 
 interface PasscodeAttemptRecord {
@@ -49,6 +51,7 @@ interface PasscodeAttemptRecord {
 interface LocalStoreFile {
   reports: Record<string, ShareRecord>
   tokens: Record<string, string>
+  ownerReports?: Record<string, string[]>
   passcodeAttempts?: Record<string, PasscodeAttemptRecord>
   localTeamsWebhookUrl?: string
   localFolderPath?: string
@@ -56,6 +59,8 @@ interface LocalStoreFile {
 
 const LOCAL_STORE_PATH = path.resolve(process.cwd(), '.mss-local-share.json')
 export const SHARE_AUTH_COOKIE = 'mss_share_auth'
+export const CREATOR_COOKIE = 'mss_creator_key'
+const CREATOR_KEY_PATTERN = /^ck_[A-Za-z0-9_-]{20,80}$/
 const MAX_PASSCODE_ATTEMPTS = 5
 const PASSCODE_LOCKOUT_MS = 5 * 60 * 1000
 const RATE_LIMIT_WINDOW_MS = 60 * 1000
@@ -130,12 +135,13 @@ async function readLocalStore(): Promise<LocalStoreFile> {
     return {
       reports: parsed.reports ?? {},
       tokens: parsed.tokens ?? {},
+      ownerReports: parsed.ownerReports ?? {},
       passcodeAttempts: parsed.passcodeAttempts ?? {},
       localTeamsWebhookUrl: parsed.localTeamsWebhookUrl,
       localFolderPath: parsed.localFolderPath,
     }
   } catch {
-    return { reports: {}, tokens: {}, passcodeAttempts: {} }
+    return { reports: {}, tokens: {}, ownerReports: {}, passcodeAttempts: {} }
   }
 }
 
@@ -243,6 +249,101 @@ function isHttpsRequest(req: IncomingMessage): boolean {
   return Boolean((req.socket as { encrypted?: boolean } | undefined)?.encrypted)
 }
 
+function appendSetCookie(res: ServerResponse, cookieStr: string): void {
+  const existing = typeof res.getHeader === 'function' ? res.getHeader('Set-Cookie') : undefined
+  if (!existing) {
+    res.setHeader('Set-Cookie', [cookieStr])
+    return
+  }
+  const list = Array.isArray(existing) ? existing.map(String) : [String(existing)]
+  const name = cookieStr.slice(0, cookieStr.indexOf('=') + 1)
+  const filtered = list.filter((entry) => !entry.startsWith(name))
+  filtered.push(cookieStr)
+  res.setHeader('Set-Cookie', filtered)
+}
+
+export function hashOwnerIdentifier(raw: string): string {
+  return createHmac('sha256', 'mss-owner-index-v1').update(raw).digest('hex')
+}
+
+export interface CreatorIdentity {
+  creatorKey: string
+  creatorHash: string
+  jiraOwnerHash?: string
+}
+
+export function resolveCreatorIdentity(
+  req: IncomingMessage,
+  res: ServerResponse,
+  jiraIdentity?: string,
+): CreatorIdentity {
+  const rawHeader = req.headers['x-creator-key']
+  const headerVal = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader
+  const cookies = parseCookies(req)
+  const cookieVal = cookies[CREATOR_COOKIE]
+
+  let creatorKey = ''
+  if (typeof headerVal === 'string' && CREATOR_KEY_PATTERN.test(headerVal.trim())) {
+    creatorKey = headerVal.trim()
+  } else if (typeof cookieVal === 'string' && CREATOR_KEY_PATTERN.test(cookieVal.trim())) {
+    creatorKey = cookieVal.trim()
+  } else {
+    creatorKey = `ck_${randomBytes(24).toString('base64url')}`
+  }
+
+  const parts = [
+    `${CREATOR_COOKIE}=${encodeURIComponent(creatorKey)}`,
+    'Path=/api/share',
+    'HttpOnly',
+    'SameSite=Strict',
+    'Max-Age=315360000',
+  ]
+  if (isHttpsRequest(req)) {
+    parts.push('Secure')
+  }
+  appendSetCookie(res, parts.join('; '))
+
+  const trimmedJira = typeof jiraIdentity === 'string' ? jiraIdentity.trim().toLowerCase() : ''
+  const jiraOwnerHash = trimmedJira ? hashOwnerIdentifier(`jira:${trimmedJira}`) : undefined
+
+  return {
+    creatorKey,
+    creatorHash: hashOwnerIdentifier(creatorKey),
+    jiraOwnerHash,
+  }
+}
+
+export function readCreatorHashOnly(req: IncomingMessage): string | null {
+  const rawHeader = req.headers['x-creator-key']
+  const headerVal = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader
+  const cookies = parseCookies(req)
+  const cookieVal = cookies[CREATOR_COOKIE]
+  if (typeof headerVal === 'string' && CREATOR_KEY_PATTERN.test(headerVal.trim())) {
+    return hashOwnerIdentifier(headerVal.trim())
+  }
+  if (typeof cookieVal === 'string' && CREATOR_KEY_PATTERN.test(cookieVal.trim())) {
+    return hashOwnerIdentifier(cookieVal.trim())
+  }
+  return null
+}
+
+export function isCreatorOfRecord(
+  record: ShareRecord,
+  identity: { creatorHash: string; jiraOwnerHash?: string },
+): boolean {
+  if (!record.creatorHash && !record.jiraOwnerHash) {
+    // Legacy record created before per-creator ownership; binds on next save
+    return true
+  }
+  if (record.creatorHash && record.creatorHash === identity.creatorHash) {
+    return true
+  }
+  if (identity.jiraOwnerHash && record.jiraOwnerHash && record.jiraOwnerHash === identity.jiraOwnerHash) {
+    return true
+  }
+  return false
+}
+
 export function setShareAuthCookie(req: IncomingMessage, res: ServerResponse, record: ShareRecord): void {
   const cookies = parseCookies(req)
   const existing = parseAuthCookieEntries(cookies[SHARE_AUTH_COOKIE]).filter(
@@ -261,7 +362,7 @@ export function setShareAuthCookie(req: IncomingMessage, res: ServerResponse, re
   if (isHttpsRequest(req)) {
     parts.push('Secure')
   }
-  res.setHeader('Set-Cookie', parts.join('; '))
+  appendSetCookie(res, parts.join('; '))
 }
 
 export function clearShareAuthCookie(req: IncomingMessage, res: ServerResponse): void {
@@ -275,7 +376,7 @@ export function clearShareAuthCookie(req: IncomingMessage, res: ServerResponse):
   if (isHttpsRequest(req)) {
     parts.push('Secure')
   }
-  res.setHeader('Set-Cookie', parts.join('; '))
+  appendSetCookie(res, parts.join('; '))
 }
 
 function attemptKey(token: string, ip: string): string {
@@ -406,6 +507,142 @@ export async function saveShareRecord(record: ShareRecord, previousToken?: strin
     delete local.tokens[record.token]
   }
   await writeLocalStore(local)
+}
+
+export async function registerReportForCreator(
+  reportId: string,
+  creatorHash?: string,
+  jiraOwnerHash?: string,
+): Promise<void> {
+  if (!reportId) return
+  if (getUpstashConfig()) {
+    if (creatorHash) {
+      await upstashCommand(['SADD', `mss:owner:${creatorHash}`, reportId])
+    }
+    if (jiraOwnerHash) {
+      await upstashCommand(['SADD', `mss:jiraowner:${jiraOwnerHash}`, reportId])
+    }
+    return
+  }
+
+  const local = await readLocalStore()
+  local.ownerReports = local.ownerReports ?? {}
+  if (creatorHash) {
+    const key = `c:${creatorHash}`
+    const set = new Set(local.ownerReports[key] ?? [])
+    set.add(reportId)
+    local.ownerReports[key] = Array.from(set)
+  }
+  if (jiraOwnerHash) {
+    const key = `j:${jiraOwnerHash}`
+    const set = new Set(local.ownerReports[key] ?? [])
+    set.add(reportId)
+    local.ownerReports[key] = Array.from(set)
+  }
+  await writeLocalStore(local)
+}
+
+export async function unregisterReportForCreator(
+  reportId: string,
+  creatorHash?: string,
+  jiraOwnerHash?: string,
+): Promise<void> {
+  if (!reportId) return
+  if (getUpstashConfig()) {
+    if (creatorHash) {
+      await upstashCommand(['SREM', `mss:owner:${creatorHash}`, reportId])
+    }
+    if (jiraOwnerHash) {
+      await upstashCommand(['SREM', `mss:jiraowner:${jiraOwnerHash}`, reportId])
+    }
+    return
+  }
+
+  const local = await readLocalStore()
+  if (!local.ownerReports) return
+  if (creatorHash) {
+    const key = `c:${creatorHash}`
+    if (local.ownerReports[key]) {
+      local.ownerReports[key] = local.ownerReports[key].filter((id) => id !== reportId)
+    }
+  }
+  if (jiraOwnerHash) {
+    const key = `j:${jiraOwnerHash}`
+    if (local.ownerReports[key]) {
+      local.ownerReports[key] = local.ownerReports[key].filter((id) => id !== reportId)
+    }
+  }
+  await writeLocalStore(local)
+}
+
+export async function listReportsForCreator(
+  identity: { creatorHash: string; jiraOwnerHash?: string },
+): Promise<ShareRecord[]> {
+  const reportIds = new Set<string>()
+  if (getUpstashConfig()) {
+    const byCreator = await upstashCommand(['SMEMBERS', `mss:owner:${identity.creatorHash}`])
+    if (Array.isArray(byCreator)) {
+      for (const id of byCreator) {
+        if (typeof id === 'string' && id) reportIds.add(id)
+      }
+    }
+    if (identity.jiraOwnerHash) {
+      const byJira = await upstashCommand(['SMEMBERS', `mss:jiraowner:${identity.jiraOwnerHash}`])
+      if (Array.isArray(byJira)) {
+        for (const id of byJira) {
+          if (typeof id === 'string' && id) reportIds.add(id)
+        }
+      }
+    }
+  } else {
+    const local = await readLocalStore()
+    const index = local.ownerReports ?? {}
+    for (const id of index[`c:${identity.creatorHash}`] ?? []) {
+      if (id) reportIds.add(id)
+    }
+    if (identity.jiraOwnerHash) {
+      for (const id of index[`j:${identity.jiraOwnerHash}`] ?? []) {
+        if (id) reportIds.add(id)
+      }
+    }
+    // Include legacy unowned records in local dev so existing reports stay discoverable
+    for (const rec of Object.values(local.reports)) {
+      if (!rec.creatorHash && !rec.jiraOwnerHash) {
+        reportIds.add(rec.reportId)
+      }
+    }
+  }
+
+  const results: ShareRecord[] = []
+  for (const id of reportIds) {
+    const rec = await getShareRecordByReportId(id)
+    if (rec && isCreatorOfRecord(rec, identity)) {
+      results.push(rec)
+    }
+  }
+  results.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
+  return results
+}
+
+export async function deleteShareRecord(reportId: string): Promise<void> {
+  const existing = await getShareRecordByReportId(reportId)
+  if (!existing) return
+  if (getUpstashConfig()) {
+    if (existing.token) {
+      await upstashCommand(['DEL', `mss:token:${existing.token}`])
+    }
+    await upstashCommand(['DEL', `mss:report:${reportId}`])
+    await unregisterReportForCreator(reportId, existing.creatorHash, existing.jiraOwnerHash)
+    return
+  }
+
+  const local = await readLocalStore()
+  if (existing.token) {
+    delete local.tokens[existing.token]
+  }
+  delete local.reports[reportId]
+  await writeLocalStore(local)
+  await unregisterReportForCreator(reportId, existing.creatorHash, existing.jiraOwnerHash)
 }
 
 export async function getServerTeamsWebhook(): Promise<{ url: string; folderPath: string } | null> {
@@ -643,6 +880,8 @@ export function buildServerReportExcel(
     widths.push({ wch: Math.min(120, Math.max(8, maxLen + 4)) })
   }
   worksheet['!cols'] = widths
+  // Read-only worksheet protection so downloaded/shared OneDrive copies discourage manual edits
+  worksheet['!protect'] = { selectLockedCells: true, selectUnlockedCells: true }
 
   const workbook = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Support Report')

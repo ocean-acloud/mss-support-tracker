@@ -6,7 +6,7 @@ import {
   TransitionChild,
   TransitionRoot,
 } from '@headlessui/vue'
-import { Check, Copy, ExternalLink, KeyRound, Link2, RefreshCw, ShieldAlert, Trash2 } from 'lucide-vue-next'
+import { Check, Copy, ExternalLink, KeyRound, Link2, RefreshCw, Trash2 } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import type { ShareManageStatus } from '../services/shareService'
 import type { ReportDocument } from '../types/report'
@@ -16,7 +16,6 @@ const props = defineProps<{
   activeReport: ReportDocument
   shareStatus: ShareManageStatus | null
   isBusy: boolean
-  ownerKey: string
   defaultFolderPath: string
 }>()
 
@@ -26,12 +25,10 @@ const emit = defineEmits<{
   regenerate: [passcode?: string]
   setPasscode: [passcode: string]
   revoke: []
-  updateOwnerKey: [key: string]
 }>()
 
 const copied = ref(false)
 const passcodeInput = ref('')
-const ownerKeyInput = ref('')
 
 watch(
   () => props.open,
@@ -39,7 +36,6 @@ watch(
     if (!isOpen) return
     copied.value = false
     passcodeInput.value = ''
-    ownerKeyInput.value = props.ownerKey
   },
   { immediate: true },
 )
@@ -287,27 +283,9 @@ function handleClearPasscode() {
                   </template>
                 </p>
 
-                <div v-if="shareStatus?.requiresOwnerKey" class="rounded-md border border-amber-200 bg-amber-50 p-3">
-                  <div class="flex items-center gap-1.5 text-xs font-medium text-amber-900">
-                    <ShieldAlert class="h-4 w-4" aria-hidden="true" />
-                    <span>Owner Secret Required (OWNER_SECRET)</span>
-                  </div>
-                  <div class="mt-2 flex gap-2">
-                    <input
-                      v-model="ownerKeyInput"
-                      type="password"
-                      placeholder="Enter OWNER_SECRET..."
-                      class="h-9 flex-1 rounded-md border border-amber-300 bg-white px-3 text-xs text-slate-900"
-                    />
-                    <button
-                      type="button"
-                      class="inline-flex h-9 items-center justify-center rounded-md border border-amber-300 bg-white px-3.5 text-sm font-medium text-amber-900 hover:bg-amber-100/60"
-                      @click="emit('updateOwnerKey', ownerKeyInput)"
-                    >
-                      Save Key
-                    </button>
-                  </div>
-                </div>
+                <p class="text-xs text-slate-500">
+                  Tip: In OneDrive, share your <code class="font-mono text-slate-700">{{ defaultFolderPath || '/MSS-Reports' }}</code> folder as <strong>View-Only</strong> so everyone reads the live Excel sheet while all edits happen safely through this app.
+                </p>
               </div>
 
               <div class="mt-5 flex justify-end">

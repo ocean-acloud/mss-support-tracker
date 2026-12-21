@@ -9,6 +9,12 @@ export interface ShareManageStatus {
   hasPasscode?: boolean
   webhookConfigured: boolean
   requiresOwnerKey?: boolean
+  creatorKey?: string
+}
+
+export interface OwnerManagedReportItem {
+  report: ReportDocument
+  status: ShareManageStatus
 }
 
 export interface SharedReportSnapshot {
@@ -68,10 +74,10 @@ export class ShareOwnerAuthError extends Error {
   }
 }
 
-function ownerHeaders(ownerKey?: string): Record<string, string> {
+function ownerHeaders(creatorKey?: string): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-  if (ownerKey && ownerKey.trim()) {
-    headers['x-owner-key'] = ownerKey.trim()
+  if (creatorKey && creatorKey.trim()) {
+    headers['x-creator-key'] = creatorKey.trim()
   }
   return headers
 }
@@ -103,16 +109,94 @@ async function parseErrorBody(
   }
 }
 
+export async function listMyServerReports(
+  params: { creatorKey?: string; jiraIdentity?: string } = {},
+  fetchFn: typeof fetch = globalThis.fetch,
+): Promise<{ creatorKey?: string; webhookConfigured: boolean; items: OwnerManagedReportItem[] }> {
+  const res = await fetchFn('/api/share/manage', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: ownerHeaders(params.creatorKey),
+    body: JSON.stringify({
+      action: 'listMyReports',
+      jiraIdentity: params.jiraIdentity,
+    }),
+  })
+  if (!res.ok) {
+    const info = await parseErrorBody(res, `Failed to load your reports (HTTP ${res.status}).`)
+    throw new Error(info.error)
+  }
+  return (await res.json()) as {
+    creatorKey?: string
+    webhookConfigured: boolean
+    items: OwnerManagedReportItem[]
+  }
+}
+
+export async function saveOwnerServerReport(
+  params: {
+    report: ReportDocument
+    fileName?: string
+    totalTime?: string
+    skipOneDriveFlow?: boolean
+    creatorKey?: string
+    jiraIdentity?: string
+  },
+  fetchFn: typeof fetch = globalThis.fetch,
+): Promise<{ creatorKey?: string; ok: boolean; synced: boolean; message?: string }> {
+  const res = await fetchFn('/api/share/manage', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: ownerHeaders(params.creatorKey),
+    body: JSON.stringify({
+      action: 'saveReport',
+      reportId: params.report.id,
+      report: params.report,
+      fileName: params.fileName,
+      totalTime: params.totalTime,
+      skipOneDriveFlow: params.skipOneDriveFlow,
+      jiraIdentity: params.jiraIdentity,
+    }),
+  })
+  if (!res.ok) {
+    const info = await parseErrorBody(res, `Failed to save report (HTTP ${res.status}).`)
+    throw new Error(info.error)
+  }
+  return (await res.json()) as { creatorKey?: string; ok: boolean; synced: boolean; message?: string }
+}
+
+export async function deleteOwnerServerReport(
+  params: { reportId: string; creatorKey?: string; jiraIdentity?: string },
+  fetchFn: typeof fetch = globalThis.fetch,
+): Promise<{ ok: boolean }> {
+  const res = await fetchFn('/api/share/manage', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: ownerHeaders(params.creatorKey),
+    body: JSON.stringify({
+      action: 'deleteReport',
+      reportId: params.reportId,
+      jiraIdentity: params.jiraIdentity,
+    }),
+  })
+  if (!res.ok) {
+    const info = await parseErrorBody(res, `Failed to delete report (HTTP ${res.status}).`)
+    throw new Error(info.error)
+  }
+  return (await res.json()) as { ok: boolean }
+}
+
 export async function getShareStatus(
   reportId: string,
-  ownerKey?: string,
+  creatorKey?: string,
   fetchFn: typeof fetch = globalThis.fetch,
+  jiraIdentity?: string,
 ): Promise<ShareManageStatus> {
   const res = await fetchFn('/api/share/manage', {
     method: 'POST',
     credentials: 'same-origin',
-    headers: ownerHeaders(ownerKey),
-    body: JSON.stringify({ action: 'status', reportId }),
+    headers: ownerHeaders(creatorKey),
+    body: JSON.stringify({ action: 'status', reportId, jiraIdentity }),
   })
   if (res.status === 401) {
     const info = await parseErrorBody(res, 'Invalid or missing owner key.')
@@ -127,20 +211,22 @@ export async function getShareStatus(
 
 export async function createShareLink(
   report: ReportDocument,
-  ownerKey?: string,
+  creatorKey?: string,
   passcode?: string,
   artifact?: ShareArtifactPayload,
   fetchFn: typeof fetch = globalThis.fetch,
+  jiraIdentity?: string,
 ): Promise<ShareManageStatus> {
   const res = await fetchFn('/api/share/manage', {
     method: 'POST',
     credentials: 'same-origin',
-    headers: ownerHeaders(ownerKey),
+    headers: ownerHeaders(creatorKey),
     body: JSON.stringify({
       action: 'create',
       reportId: report.id,
       report,
       passcode,
+      jiraIdentity,
       ...(artifact ?? {}),
     }),
   })
@@ -153,20 +239,22 @@ export async function createShareLink(
 
 export async function regenerateShareLink(
   report: ReportDocument,
-  ownerKey?: string,
+  creatorKey?: string,
   passcode?: string,
   artifact?: ShareArtifactPayload,
   fetchFn: typeof fetch = globalThis.fetch,
+  jiraIdentity?: string,
 ): Promise<ShareManageStatus> {
   const res = await fetchFn('/api/share/manage', {
     method: 'POST',
     credentials: 'same-origin',
-    headers: ownerHeaders(ownerKey),
+    headers: ownerHeaders(creatorKey),
     body: JSON.stringify({
       action: 'regenerate',
       reportId: report.id,
       report,
       passcode,
+      jiraIdentity,
       ...(artifact ?? {}),
     }),
   })
@@ -301,7 +389,7 @@ export async function fetchSharedReportIfChanged(
 > {
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (ownerKey && ownerKey.trim()) {
-    headers['x-owner-key'] = ownerKey.trim()
+    headers['x-creator-key'] = ownerKey.trim()
   }
   const res = await fetchFn(
     `/api/share?token=${encodeURIComponent(token)}&sinceVersion=${encodeURIComponent(String(sinceVersion))}`,

@@ -86,6 +86,8 @@ export function buildExcelWorkbook(report: ReportDocument, jiraSiteUrl?: string)
 
   // Expand all columns to fit their full content
   worksheet['!cols'] = computeAutoFitColumnWidths(sheetData)
+  // Read-only worksheet protection so downloaded/shared copies discourage manual edits
+  worksheet['!protect'] = { selectLockedCells: true, selectUnlockedCells: true }
 
   const workbook = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Support Report')

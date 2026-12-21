@@ -94,5 +94,8 @@ describe('excelExportService', () => {
     const taskColIndex = REPORT_COLUMNS.indexOf('Task Description')
     const cols = sheet['!cols'] ?? []
     expect(cols[taskColIndex]?.wch).toBeGreaterThanOrEqual(longTask.length)
+
+    // Worksheet carries read-only protection
+    expect(sheet['!protect']).toEqual({ selectLockedCells: true, selectUnlockedCells: true })
   })
 })

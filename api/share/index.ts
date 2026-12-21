@@ -9,13 +9,13 @@ import {
   getServerTeamsWebhook,
   getShareRecordByToken,
   mergeSharedReports,
+  readCreatorHashOnly,
   readJsonBody,
   recordPasscodeFailure,
   saveShareRecord,
   sendJson,
   setShareAuthCookie,
   triggerHiddenTeamsWebhook,
-  verifyOwnerAccess,
   verifyPasscode,
   verifyShareAuthCookie,
   type SharedReportPayload,
@@ -132,10 +132,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     return
   }
 
-  // Enforce passcode cookie OR valid Owner Secret authorization for GET & PUT
-  const hasOwnerBypass = Boolean(process.env.OWNER_SECRET?.trim()) && verifyOwnerAccess(req)
+  // Enforce passcode cookie OR creator identity authorization for GET & PUT
+  const reqCreatorHash = readCreatorHashOnly(req)
+  const hasCreatorBypass = Boolean(
+    reqCreatorHash && record.creatorHash && reqCreatorHash === record.creatorHash,
+  )
   const hasValidCookie = verifyShareAuthCookie(req, record)
-  if (record.passcodeHash && !hasValidCookie && !hasOwnerBypass) {
+  if (record.passcodeHash && !hasValidCookie && !hasCreatorBypass) {
     clearShareAuthCookie(req, res)
     sendJson(res, 401, {
       error: 'Passcode required to access this shared report.',
@@ -144,7 +147,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     })
     return
   }
-  if (record.passcodeHash && hasOwnerBypass && !hasValidCookie) {
+  if (record.passcodeHash && hasCreatorBypass && !hasValidCookie) {
     setShareAuthCookie(req, res, record)
   }
 

@@ -69,6 +69,7 @@ onMounted(() => {
   if (store.isSharedMode.value) {
     void store.loadSharedReport()
   } else {
+    void store.syncMyReportsFromServer()
     void store.fetchShareStatus()
     void store.checkJiraSession()
   }
@@ -477,7 +478,10 @@ function handleDeleteReport(reportId: string) {
       :active-report="store.activeReport.value"
       :reports="store.reports.value"
       :available-clients="store.availableClients.value"
+      :report-share-statuses="store.reportShareStatuses.value"
       @close="isReportSettingsOpen = false"
+      @switch-report="(id: string) => { store.switchReport(id); isReportSettingsOpen = false }"
+      @manage-share="(id: string) => { if (id !== store.activeReport.value.id) store.switchReport(id); isReportSettingsOpen = false; openShareDialog() }"
       @save-metadata="store.updateReportMetadata"
       @create-report="store.createReport"
       @delete-report="handleDeleteReport"
@@ -488,14 +492,12 @@ function handleDeleteReport(reportId: string) {
       :active-report="store.activeReport.value"
       :share-status="store.ownerShareStatus.value"
       :is-busy="Boolean(store.locks.isSyncingShare)"
-      :owner-key="store.ownerKey.value"
       :default-folder-path="store.oneDriveConfig.value.folderPath"
       @close="isShareDialogOpen = false"
       @generate="(passcode: string) => store.generateShareLink(passcode)"
       @regenerate="(passcode?: string) => store.regenerateShareLink(passcode)"
       @set-passcode="(passcode: string) => store.setSharePasscode(passcode)"
       @revoke="store.revokeShareLink"
-      @update-owner-key="store.setOwnerKey"
     />
 
     <ConfirmDialog
