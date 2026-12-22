@@ -20,6 +20,7 @@ import {
 import { computed } from 'vue'
 import type { OneDriveConfig, ReportDocument } from '../types/report'
 import ClientCombobox from './ClientCombobox.vue'
+import ThemeMenu from './ThemeMenu.vue'
 
 const props = defineProps<{
   reports: ReportDocument[]
@@ -323,6 +324,8 @@ const emit = defineEmits<{
           <Plus class="h-4 w-4" aria-hidden="true" />
           <span>Add Record</span>
         </button>
+
+        <ThemeMenu />
       </div>
     </div>
   </header>

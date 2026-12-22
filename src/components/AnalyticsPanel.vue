@@ -13,6 +13,7 @@ import {
 } from 'chart.js'
 import { computed, ref } from 'vue'
 import { Bar, Doughnut } from 'vue-chartjs'
+import { useTheme } from '../composables/useTheme'
 import type { SupportRecord } from '../types/report'
 import { ALL_MONTHS, filterByMonth, formatMonthLabel, listMonthKeys, recordMonthKey } from '../utils/month'
 import { formatMinutes } from '../utils/time'
@@ -31,6 +32,9 @@ const props = withDefaults(
 const emit = defineEmits<{
   'update:selectedMonth': [month: string]
 }>()
+
+const { resolvedTheme } = useTheme()
+const isDark = computed(() => resolvedTheme.value === 'dark')
 
 const thirdChartMode = ref<0 | 1>(0) // 0 = Application, 1 = Ticket
 
@@ -105,7 +109,13 @@ const monthChartData = computed<ChartData<'bar'>>(() => ({
       label: 'Minutes',
       data: byMonth.value.map((d) => d.minutes),
       backgroundColor: byMonth.value.map((d) =>
-        activeMonth.value === ALL_MONTHS || activeMonth.value === d.key ? '#4f46e5' : '#94a3b8',
+        activeMonth.value === ALL_MONTHS || activeMonth.value === d.key
+          ? isDark.value
+            ? '#6366f1'
+            : '#4f46e5'
+          : isDark.value
+            ? '#475569'
+            : '#94a3b8',
       ),
       borderRadius: 4,
       barThickness: 20,
@@ -143,13 +153,13 @@ const categoryChartData = computed<ChartData<'doughnut'>>(() => ({
     {
       data: byCategory.value.map((d) => d.minutes),
       backgroundColor: byCategory.value.map((_, i) => PALETTE[i % PALETTE.length]),
-      borderColor: '#ffffff',
+      borderColor: isDark.value ? '#1e293b' : '#ffffff',
       borderWidth: 2,
     },
   ],
 }))
 
-const categoryChartOptions: ChartOptions<'doughnut'> = {
+const categoryChartOptions = computed<ChartOptions<'doughnut'>>(() => ({
   responsive: true,
   maintainAspectRatio: false,
   cutout: '62%',
@@ -160,7 +170,7 @@ const categoryChartOptions: ChartOptions<'doughnut'> = {
         boxWidth: 10,
         boxHeight: 10,
         padding: 14,
-        color: '#475569',
+        color: isDark.value ? '#cbd5e1' : '#475569',
         font: { size: 12 },
       },
     },
@@ -173,7 +183,7 @@ const categoryChartOptions: ChartOptions<'doughnut'> = {
       },
     },
   },
-}
+}))
 
 function buildBarData(items: GroupedTotal[]): ChartData<'bar'> {
   return {
@@ -182,7 +192,7 @@ function buildBarData(items: GroupedTotal[]): ChartData<'bar'> {
       {
         label: 'Minutes',
         data: items.map((d) => d.minutes),
-        backgroundColor: '#4f46e5',
+        backgroundColor: isDark.value ? '#6366f1' : '#4f46e5',
         borderRadius: 4,
         barThickness: 20,
       },
@@ -196,7 +206,7 @@ const appOrTicketChartData = computed<ChartData<'bar'>>(() =>
   buildBarData(thirdChartMode.value === 0 ? byApplication.value : byTicket.value),
 )
 
-const horizontalBarOptions: ChartOptions<'bar'> = {
+const horizontalBarOptions = computed<ChartOptions<'bar'>>(() => ({
   indexAxis: 'y',
   responsive: true,
   maintainAspectRatio: false,
@@ -214,9 +224,9 @@ const horizontalBarOptions: ChartOptions<'bar'> = {
   scales: {
     x: {
       beginAtZero: true,
-      grid: { color: '#f1f5f9' },
+      grid: { color: isDark.value ? '#334155' : '#f1f5f9' },
       ticks: {
-        color: '#64748b',
+        color: isDark.value ? '#94a3b8' : '#64748b',
         font: { size: 11 },
         callback(value) {
           return formatMinutes(Number(value))
@@ -226,12 +236,12 @@ const horizontalBarOptions: ChartOptions<'bar'> = {
     y: {
       grid: { display: false },
       ticks: {
-        color: '#334155',
+        color: isDark.value ? '#cbd5e1' : '#334155',
         font: { size: 12 },
       },
     },
   },
-}
+}))
 </script>
 
 <template>
