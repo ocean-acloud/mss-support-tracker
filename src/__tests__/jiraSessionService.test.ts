@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  BrowserExtensionJiraTransport,
   JiraSessionService,
   extractFilterOptions,
   filterJiraTickets,
@@ -174,5 +175,15 @@ describe('jiraSessionService', () => {
       hideImported: false,
     })
     expect(bySearch.map((t) => t.key)).toEqual(['OPS-1051'])
+  })
+
+  it('fails fast via JIRA_PING when no extension content script responds', async () => {
+    const transport = new BrowserExtensionJiraTransport(30_000)
+    const start = Date.now()
+    const info = await transport.getSession()
+    const elapsedMs = Date.now() - start
+    expect(info.status).toBe('missing')
+    expect(info.message).toMatch(/F5/i)
+    expect(elapsedMs).toBeLessThan(2000)
   })
 })

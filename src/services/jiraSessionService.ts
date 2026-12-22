@@ -56,6 +56,8 @@ declare global {
 const POST_MESSAGE_SOURCE = 'mss-support-tracking'
 const EXTENSION_RESPONSE_SOURCE = 'jira-session-extension'
 const DEFAULT_TIMEOUT_MS = 30_000
+const PING_TIMEOUT_MS = 600
+const SESSION_TIMEOUT_MS = 8_000
 
 function normalizeSessionResponse(raw: Partial<JiraSessionInfo> | null | undefined): JiraSessionInfo {
   if (!raw || !raw.status) {
@@ -109,7 +111,7 @@ function normalizeSessionResponse(raw: Partial<JiraSessionInfo> | null | undefin
 }
 
 function sendExtensionPostMessage<T>(
-  type: 'JIRA_GET_SESSION' | 'JIRA_GET_METADATA' | 'JIRA_FETCH_TICKETS',
+  type: 'JIRA_PING' | 'JIRA_GET_SESSION' | 'JIRA_GET_METADATA' | 'JIRA_FETCH_TICKETS',
   timeoutMs: number,
   payload?: unknown,
 ): Promise<T | null> {
@@ -185,9 +187,32 @@ export class BrowserExtensionJiraTransport implements JiraExtensionTransport {
       }
     }
 
+    const ping = await sendExtensionPostMessage<{
+      ok?: boolean
+      invalidated?: boolean
+      error?: string
+    }>('JIRA_PING', PING_TIMEOUT_MS)
+
+    if (!ping) {
+      return {
+        status: 'missing',
+        message:
+          'No active Jira session extension detected. If you just installed or reloaded the extension, press F5 to refresh this browser tab.',
+      }
+    }
+
+    if (ping.invalidated) {
+      return {
+        status: 'error',
+        message:
+          ping.error ||
+          'Extension was updated or reloaded. Press F5 to refresh this browser tab once.',
+      }
+    }
+
     const payload = await sendExtensionPostMessage<Partial<JiraSessionInfo>>(
       'JIRA_GET_SESSION',
-      this.timeoutMs,
+      SESSION_TIMEOUT_MS,
     )
     return normalizeSessionResponse(
       payload ? { ...payload, fromExtension: true } : payload,

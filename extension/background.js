@@ -1,4 +1,4 @@
-const EXTENSION_VERSION = '1.1.0'
+const EXTENSION_VERSION = '1.1.1'
 const fieldDiscoveryCache = new Map()
 const metadataCache = new Map()
 const METADATA_CACHE_TTL_MS = 5 * 60 * 1000
@@ -544,82 +544,119 @@ async function fetchServiceDeskIds(baseUrl) {
   return ids
 }
 
-async function fetchCreateMetaCompanyOptions(baseUrl, customFieldIdSet, projectKeys, companies) {
-  const batchSize = 5
-  for (let i = 0; i < projectKeys.length; i += batchSize) {
-    const batch = projectKeys.slice(i, i + batchSize)
-    await Promise.all(
-      batch.map(async (pKey) => {
+async function fetchCreateMetaCompanyOptions(baseUrl, targetFields, projectKeys, companies) {
+  const unresolvedIds = new Set(targetFields.map((f) => f.id))
+  const candidates = projectKeys.slice(0, 4)
+
+  for (const pKey of candidates) {
+    if (unresolvedIds.size === 0) break
+    try {
+      const typesRes = await fetch(
+        `${baseUrl}/rest/api/3/issue/createmeta/${encodeURIComponent(pKey)}/issuetypes?maxResults=10`,
+        {
+          method: 'GET',
+          credentials: 'include',
+          headers: { Accept: 'application/json' },
+        },
+      )
+      if (!typesRes.ok) continue
+      const typesData = await typesRes.json()
+      const issueTypes = Array.isArray(typesData.issueTypes)
+        ? typesData.issueTypes
+        : Array.isArray(typesData.values)
+          ? typesData.values
+          : []
+      const sampleTypes = issueTypes.slice(0, 2)
+
+      for (const it of sampleTypes) {
+        if (unresolvedIds.size === 0) break
+        const typeId = it && (it.id || it.issueTypeId)
+        if (!typeId) continue
         try {
-          const typesRes = await fetch(
-            `${baseUrl}/rest/api/3/issue/createmeta/${encodeURIComponent(pKey)}/issuetypes?maxResults=50`,
+          const fieldsRes = await fetch(
+            `${baseUrl}/rest/api/3/issue/createmeta/${encodeURIComponent(pKey)}/issuetypes/${encodeURIComponent(String(typeId))}?maxResults=200`,
             {
               method: 'GET',
               credentials: 'include',
               headers: { Accept: 'application/json' },
             },
           )
-          if (!typesRes.ok) return
-          const typesData = await typesRes.json()
-          const issueTypes = Array.isArray(typesData.issueTypes)
-            ? typesData.issueTypes
-            : Array.isArray(typesData.values)
-              ? typesData.values
+          if (!fieldsRes.ok) continue
+          const fieldsData = await fieldsRes.json()
+          const fieldList = Array.isArray(fieldsData.fields)
+            ? fieldsData.fields
+            : Array.isArray(fieldsData.values)
+              ? fieldsData.values
               : []
-          const sampleTypes = issueTypes.slice(0, 3)
-
-          await Promise.all(
-            sampleTypes.map(async (it) => {
-              const typeId = it && (it.id || it.issueTypeId)
-              if (!typeId) return
-              try {
-                const fieldsRes = await fetch(
-                  `${baseUrl}/rest/api/3/issue/createmeta/${encodeURIComponent(pKey)}/issuetypes/${encodeURIComponent(String(typeId))}?maxResults=200`,
-                  {
-                    method: 'GET',
-                    credentials: 'include',
-                    headers: { Accept: 'application/json' },
-                  },
-                )
-                if (!fieldsRes.ok) return
-                const fieldsData = await fieldsRes.json()
-                const fieldList = Array.isArray(fieldsData.fields)
-                  ? fieldsData.fields
-                  : Array.isArray(fieldsData.values)
-                    ? fieldsData.values
-                    : []
-                for (const field of fieldList) {
-                  const fid = field && (field.fieldId || field.key)
-                  if (!fid || !customFieldIdSet.has(fid)) continue
-                  const allowed = Array.isArray(field.allowedValues) ? field.allowedValues : []
-                  for (const opt of allowed) {
-                    const label = extractTextFromField(opt)
-                    if (label) companies.add(label)
-                  }
-                }
-              } catch {
-                // Ignore issue type createmeta failure
-              }
-            }),
-          )
+          for (const field of fieldList) {
+            const fid = field && (field.fieldId || field.key)
+            if (!fid || !unresolvedIds.has(fid)) continue
+            const allowed = Array.isArray(field.allowedValues) ? field.allowedValues : []
+            if (allowed.length === 0) continue
+            for (const opt of allowed) {
+              const label = extractTextFromField(opt)
+              if (label) companies.add(label)
+            }
+            unresolvedIds.delete(fid)
+          }
         } catch {
-          // Ignore project createmeta failure
+          // Ignore issue type createmeta failure
         }
-      }),
-    )
+      }
+    } catch {
+      // Ignore project createmeta failure
+    }
   }
+
+  return unresolvedIds
 }
 
-async function fetchJqlAutocompleteCompanies(baseUrl, customCompanyFields, companies) {
+function parseAutocompleteSuggestions(data, companies) {
+  const results = Array.isArray(data && data.results) ? data.results : []
+  for (const item of results) {
+    const rawVal = stripHtmlTags(item?.value || '').replace(/^"|"$/g, '').trim()
+    const rawDisplay = stripHtmlTags(item?.displayName || '')
+      .replace(/\s+-\s+\(cf\[\d+\]\)$/i, '')
+      .replace(/^"|"$/g, '')
+      .trim()
+    const candidate = rawVal && !/^\d+$/.test(rawVal) ? rawVal : rawDisplay
+    const lower = candidate.toLowerCase()
+    if (candidate && lower !== 'empty' && lower !== 'null') {
+      companies.add(candidate)
+    }
+  }
+  return results.length
+}
+
+async function fetchJqlAutocompleteCompanies(baseUrl, unresolvedFields, companies) {
   const prefixes = [
-    '',
     'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm',
     'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
     '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
   ]
-  const chunkSize = 9
+  const chunkSize = 6
 
-  for (const cf of customCompanyFields) {
+  for (const cf of unresolvedFields) {
+    let initialCount = 0
+    try {
+      const probeUrl = `${baseUrl}/rest/api/3/jql/autocompletedata/suggestions?fieldName=${encodeURIComponent(cf.name)}&fieldValue=`
+      const probeRes = await fetch(probeUrl, {
+        method: 'GET',
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+      })
+      if (!probeRes.ok) continue
+      const probeData = await probeRes.json()
+      initialCount = parseAutocompleteSuggestions(probeData, companies)
+    } catch {
+      continue
+    }
+
+    // Stop immediately if Jira already returned all options or field has no suggestions
+    if (initialCount < 15) continue
+    // If a higher-priority field already populated companies, skip fanning out lower-priority fields
+    if (companies.size > 0 && cf.score > 0) continue
+
     for (let i = 0; i < prefixes.length; i += chunkSize) {
       const chunk = prefixes.slice(i, i + chunkSize)
       await Promise.all(
@@ -633,20 +670,7 @@ async function fetchJqlAutocompleteCompanies(baseUrl, customCompanyFields, compa
             })
             if (!res.ok) return
             const data = await res.json()
-            const results = Array.isArray(data.results) ? data.results : []
-            for (const item of results) {
-              const rawVal = stripHtmlTags(item?.value || '').replace(/^"|"$/g, '').trim()
-              const rawDisplay = stripHtmlTags(item?.displayName || '')
-                .replace(/\s+-\s+\(cf\[\d+\]\)$/i, '')
-                .replace(/^"|"$/g, '')
-                .trim()
-              const candidate =
-                rawVal && !/^\d+$/.test(rawVal) ? rawVal : rawDisplay
-              const lower = candidate.toLowerCase()
-              if (candidate && lower !== 'empty' && lower !== 'null') {
-                companies.add(candidate)
-              }
-            }
+            parseAutocompleteSuggestions(data, companies)
           } catch {
             // Ignore autocomplete chunk failure
           }
@@ -662,16 +686,23 @@ async function fetchExactCompanies(baseUrl, discovered, spaces, spaceKey) {
   // Strictly pull from custom Company/Client/Customer ticket fields when present.
   // Never mix in JSM built-in Organizations portal records (which often hold full legal entity names).
   if (discovered && Array.isArray(discovered.customCompanyFields) && discovered.customCompanyFields.length > 0) {
-    const customFieldIdSet = new Set(discovered.customCompanyFields.map((c) => c.id))
     const projectKeys =
       spaceKey && spaceKey !== 'ALL'
         ? [spaceKey]
-        : (Array.isArray(spaces) ? spaces : []).map((s) => s.key).filter(Boolean).slice(0, 20)
+        : (Array.isArray(spaces) ? spaces : []).map((s) => s.key).filter(Boolean).slice(0, 4)
 
-    await Promise.all([
-      fetchCreateMetaCompanyOptions(baseUrl, customFieldIdSet, projectKeys, companies),
-      fetchJqlAutocompleteCompanies(baseUrl, discovered.customCompanyFields, companies),
-    ])
+    const unresolvedIds = await fetchCreateMetaCompanyOptions(
+      baseUrl,
+      discovered.customCompanyFields,
+      projectKeys,
+      companies,
+    )
+    if (unresolvedIds.size > 0) {
+      const unresolvedFields = discovered.customCompanyFields.filter((cf) =>
+        unresolvedIds.has(cf.id),
+      )
+      await fetchJqlAutocompleteCompanies(baseUrl, unresolvedFields, companies)
+    }
 
     return Array.from(companies).sort((a, b) => a.localeCompare(b))
   }

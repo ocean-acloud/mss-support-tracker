@@ -1,4 +1,10 @@
-import type { JiraDateRange, OneDriveConfig, ReportDocument, SupportRecord } from '../types/report'
+import type {
+  JiraDateRange,
+  JiraSpace,
+  OneDriveConfig,
+  ReportDocument,
+  SupportRecord,
+} from '../types/report'
 
 export const STORAGE_KEY = 'mss_support_tracking_v1'
 
@@ -13,6 +19,7 @@ export interface PersistedAppState {
   defaultSheetViewUrl?: string
   cachedJiraSiteUrl?: string
   cachedJiraCompaniesV2?: string[]
+  cachedJiraSpaces?: JiraSpace[]
   reports: ReportDocument[]
   oneDriveConfig: OneDriveConfig
 }
@@ -153,6 +160,20 @@ export function loadPersistedState(storage: Storage | undefined = globalThis.loc
           .map((c) => c.trim())
       : undefined
 
+    const cachedJiraSpaces = Array.isArray(parsed.cachedJiraSpaces)
+      ? parsed.cachedJiraSpaces
+          .filter(
+            (s): s is JiraSpace =>
+              Boolean(s) &&
+              typeof s === 'object' &&
+              typeof s.key === 'string' &&
+              Boolean(s.key.trim()) &&
+              typeof s.name === 'string' &&
+              Boolean(s.name.trim()),
+          )
+          .map((s) => ({ key: s.key.trim(), name: s.name.trim() }))
+      : undefined
+
     const defaultOD = createDefaultOneDriveConfig()
     const rawOD = parsed.oneDriveConfig
     const oneDriveConfig: OneDriveConfig =
@@ -175,6 +196,7 @@ export function loadPersistedState(storage: Storage | undefined = globalThis.loc
       defaultSheetViewUrl,
       cachedJiraSiteUrl,
       cachedJiraCompaniesV2,
+      cachedJiraSpaces,
       reports: validReports,
       oneDriveConfig,
     }

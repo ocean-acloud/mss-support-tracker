@@ -171,6 +171,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
   const deleteCallbackUrl = ref<string>('')
   const cachedJiraSiteUrl = ref<string>(initial.cachedJiraSiteUrl ?? '')
   const cachedJiraCompanies = ref<string[]>(initial.cachedJiraCompaniesV2 ?? [])
+  const cachedJiraSpaces = ref<JiraSpace[]>(initial.cachedJiraSpaces ?? [])
   const locallyDeletedIds = new Set<string>()
   const shareUpdatedAt = ref<string | null>(null)
   const deferredRemoteSnapshot = ref<SharedReportSnapshot | null>(null)
@@ -681,6 +682,8 @@ export function createReportStore(options: ReportStoreOptions = {}) {
           cachedJiraSiteUrl: cachedJiraSiteUrl.value || undefined,
           cachedJiraCompaniesV2:
             cachedJiraCompanies.value.length > 0 ? cachedJiraCompanies.value : undefined,
+          cachedJiraSpaces:
+            cachedJiraSpaces.value.length > 0 ? cachedJiraSpaces.value : undefined,
           reports: reports.value,
           oneDriveConfig: oneDriveConfig.value,
         },
@@ -1521,7 +1524,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     return true
   }
 
-  async function checkJiraSession(_options?: { forceRefresh?: boolean }): Promise<JiraSessionInfo> {
+  async function checkJiraSession(options?: { forceRefresh?: boolean }): Promise<JiraSessionInfo> {
     if (locks.isFetchingJira) {
       return jiraSession.value
     }
@@ -1535,47 +1538,49 @@ export function createReportStore(options: ReportStoreOptions = {}) {
         if (!isSharedMode.value) {
           void syncMyReportsFromServer()
         }
-        // Seed companies previously discovered from this same Jira site so scoped ticket fetches
-        // on refresh never drop previously seen companies from the dropdown
+        // Seed spaces & companies previously discovered from this same Jira site so
+        // Space resolution takes 0ms and scoped ticket fetches never drop cached companies.
         const normalizedSite = (info.siteUrl ?? '').trim().toLowerCase()
-        if (
-          normalizedSite &&
-          cachedJiraSiteUrl.value.toLowerCase() === normalizedSite &&
-          cachedJiraCompanies.value.length > 0
-        ) {
-          jiraCompanies.value = [...cachedJiraCompanies.value]
+        if (normalizedSite && cachedJiraSiteUrl.value.toLowerCase() === normalizedSite) {
+          if (cachedJiraCompanies.value.length > 0) {
+            jiraCompanies.value = [...cachedJiraCompanies.value]
+          }
+          if (cachedJiraSpaces.value.length > 0 && jiraSpaces.value.length === 0) {
+            jiraSpaces.value = [...cachedJiraSpaces.value]
+          }
         }
         const canResolveSpaceNow =
-          selectedSpace.value === 'ALL' || jiraSpaces.value.length > 0
+          selectedSpace.value === 'ALL' || Boolean(resolveSpaceKey(selectedSpace.value))
 
         const loadMeta = async () => {
           try {
-            const meta = await jiraService.fetchMetadata({ forceRefresh: true })
+            const meta = await jiraService.fetchMetadata({
+              forceRefresh: Boolean(options?.forceRefresh),
+            })
             jiraSpaces.value = meta.spaces
+            if (meta.spaces.length > 0) {
+              cachedJiraSpaces.value = meta.spaces
+              persist(false)
+            }
             const fromCurrentTickets = extractCompaniesFromTickets(jiraTickets.value)
             const shouldReplaceAll =
               meta.companies.length > 0 && jiraCompanyScope.value === 'ALL'
-            if (shouldReplaceAll) {
-              rememberDiscoveredJiraCompanies(
-                [...meta.companies, ...fromCurrentTickets],
-                info.siteUrl,
-                true,
-              )
-            } else {
-              rememberDiscoveredJiraCompanies(
-                [...meta.companies, ...fromCurrentTickets],
-                info.siteUrl,
-                false,
-              )
-            }
+            rememberDiscoveredJiraCompanies(
+              [...meta.companies, ...fromCurrentTickets],
+              info.siteUrl,
+              shouldReplaceAll,
+            )
           } catch {
             jiraSpaces.value = []
           }
         }
 
         if (canResolveSpaceNow) {
+          // Run Page 1 ticket fetch first so "Reading Jira session..." clears immediately
+          // without competing for Chrome's 6 connections/origin with metadata calls.
           handedOffToStream = true
-          await Promise.all([loadMeta(), loadJiraTicketsStreaming()])
+          await loadJiraTicketsStreaming()
+          await loadMeta()
         } else {
           await loadMeta()
           handedOffToStream = true
