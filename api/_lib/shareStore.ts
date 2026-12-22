@@ -1,8 +1,16 @@
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 import { promises as fs, readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import os from 'node:os'
 import path from 'node:path'
-import * as XLSX from 'xlsx'
+import * as XLSXNamespace from 'xlsx'
+
+// xlsx is CommonJS; normalize namespace vs default export across Node ESM and bundlers
+const XLSX = (
+  (XLSXNamespace as unknown as { utils?: unknown }).utils
+    ? XLSXNamespace
+    : (XLSXNamespace as unknown as { default: typeof XLSXNamespace }).default
+) as typeof XLSXNamespace
 
 export interface SharedSupportRecord {
   id: string
@@ -64,7 +72,21 @@ interface LocalStoreFile {
   localFolderPath?: string
 }
 
-const LOCAL_STORE_PATH = path.resolve(process.cwd(), '.mss-local-share.json')
+// Vercel's /var/task is read-only; fall back to /tmp (and finally memory) so writes never crash
+const PROJECT_STORE_PATH = path.resolve(process.cwd(), '.mss-local-share.json')
+const FALLBACK_TMP_STORE_PATH = path.join(os.tmpdir(), '.mss-local-share.json')
+let hasSwitchedToTmpFallback = false
+let memoryFallbackStore: LocalStoreFile | null = null
+
+function getLocalStorePath(): string {
+  if (process.env.VERCEL || hasSwitchedToTmpFallback) return FALLBACK_TMP_STORE_PATH
+  return PROJECT_STORE_PATH
+}
+
+export function resetLocalFallbackForTest(): void {
+  hasSwitchedToTmpFallback = false
+  memoryFallbackStore = null
+}
 export const SHARE_AUTH_COOKIE = 'mss_share_auth'
 export const CREATOR_COOKIE = 'mss_creator_key'
 const CREATOR_KEY_PATTERN = /^ck_[A-Za-z0-9_-]{20,80}$/
@@ -107,13 +129,31 @@ export function checkIpRateLimit(
   return { allowed: true, retryAfterSeconds: 0 }
 }
 
+// Accepts UPSTASH_REDIS_REST_*, Vercel Marketplace KV_REST_API_*, and custom-prefixed variants
 function getUpstashConfig(): { url: string; token: string } | null {
-  const url = process.env.UPSTASH_REDIS_REST_URL?.trim()
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim()
-  if (url && token) {
-    return { url: url.replace(/\/+$/, ''), token }
+  const pick = (urlRaw?: string, tokenRaw?: string) => {
+    const url = urlRaw?.trim()
+    const token = tokenRaw?.trim()
+    if (url && token && /^https:\/\//i.test(url)) {
+      return { url: url.replace(/\/+$/, ''), token }
+    }
+    return null
+  }
+  const direct =
+    pick(process.env.UPSTASH_REDIS_REST_URL, process.env.UPSTASH_REDIS_REST_TOKEN) ||
+    pick(process.env.KV_REST_API_URL, process.env.KV_REST_API_TOKEN)
+  if (direct) return direct
+  for (const key of Object.keys(process.env)) {
+    const m = key.match(/^(.+)_(REDIS_REST|KV_REST_API|REST_API)_URL$/)
+    if (!m) continue
+    const found = pick(process.env[key], process.env[`${m[1]}_${m[2]}_TOKEN`])
+    if (found) return found
   }
   return null
+}
+
+export function isRedisConfigured(): boolean {
+  return getUpstashConfig() !== null
 }
 
 async function upstashCommand(args: Array<string | number>): Promise<unknown> {
@@ -157,7 +197,13 @@ async function upstashPipeline(commands: Array<Array<string | number>>): Promise
 
 async function readLocalStore(): Promise<LocalStoreFile> {
   try {
-    const raw = await fs.readFile(LOCAL_STORE_PATH, 'utf8')
+    let raw: string
+    try {
+      raw = await fs.readFile(getLocalStorePath(), 'utf8')
+    } catch (readErr) {
+      if (!memoryFallbackStore) throw readErr
+      raw = JSON.stringify(memoryFallbackStore)
+    }
     const parsed = JSON.parse(raw) as Partial<LocalStoreFile>
     const reports = parsed.reports ?? {}
     for (const rec of Object.values(reports)) {
@@ -191,7 +237,18 @@ async function readLocalStore(): Promise<LocalStoreFile> {
 }
 
 async function writeLocalStore(store: LocalStoreFile): Promise<void> {
-  await fs.writeFile(LOCAL_STORE_PATH, JSON.stringify(store, null, 2), 'utf8')
+  const serialized = JSON.stringify(store, null, 2)
+  memoryFallbackStore = JSON.parse(serialized) as LocalStoreFile
+  try {
+    await fs.writeFile(getLocalStorePath(), serialized, 'utf8')
+  } catch {
+    hasSwitchedToTmpFallback = true
+    try {
+      await fs.writeFile(FALLBACK_TMP_STORE_PATH, serialized, 'utf8')
+    } catch {
+      // Keep the in-memory copy; never crash the request on storage write failure
+    }
+  }
 }
 
 export function generateShareToken(): string {
@@ -1342,7 +1399,7 @@ export function buildServerReportExcel(
       const url = (rec.ticketUrl ?? '').trim()
       if (!/^https?:\/\//i.test(url)) return
       const addr = XLSX.utils.encode_cell({ r: idx + 1, c: ticketColIndex })
-      const cell = worksheet[addr] as XLSX.CellObject | undefined
+      const cell = worksheet[addr] as XLSXNamespace.CellObject | undefined
       if (cell) {
         cell.l = { Target: url, Tooltip: `Open ${rec.ticketNo} in Jira` }
       }

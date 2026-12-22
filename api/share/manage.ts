@@ -11,6 +11,7 @@ import {
   getShareRecordByReportId,
   hashPasscode,
   isCreatorOfRecord,
+  isRedisConfigured,
   isValidSheetFileUrl,
   listDeletedReportsForCreator,
   listReportsForCreator,
@@ -74,6 +75,7 @@ function buildStatusPayload(
     webhookConfigured,
     defaultSheetViewUrl,
     deleteCallbackUrl,
+    redisConfigured: isRedisConfigured(),
     requiresOwnerKey: false,
   }
 }
@@ -102,7 +104,18 @@ async function syncExcelToWebhookBestEffort(
   return { ...res, fileName: resolvedFileName }
 }
 
+// Top-level error boundary: never let an exception crash the serverless function
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  try {
+    await handleManageRequest(req, res)
+  } catch (err) {
+    if (!res.writableEnded) {
+      sendJson(res, 500, { error: err instanceof Error ? err.message : 'Internal server error.' })
+    }
+  }
+}
+
+async function handleManageRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (req.method !== 'POST') {
     sendJson(res, 405, { error: 'Method not allowed' })
     return
@@ -135,6 +148,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     sendJson(res, 200, {
       creatorKey: identity.creatorKey,
       webhookConfigured,
+      redisConfigured: isRedisConfigured(),
       defaultSheetViewUrl,
       deleteCallbackUrl,
       deletedReportIds,

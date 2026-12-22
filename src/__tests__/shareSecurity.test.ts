@@ -8,7 +8,9 @@ import {
   generateSessionSecret,
   hashPasscode,
   isValidSheetFileUrl,
+  isRedisConfigured,
   mergeSharedReports,
+  resetLocalFallbackForTest,
   resetRateLimitersForTest,
   setShareAuthCookie,
   signShareAuthCookie,
@@ -665,6 +667,143 @@ describe('shareStore security primitives', () => {
       if (origWebhook === undefined) delete process.env.TEAMS_WEBHOOK_URL
       else process.env.TEAMS_WEBHOOK_URL = origWebhook
       globalThis.fetch = origFetch
+    }
+  })
+
+  it('detects Vercel Marketplace KV_REST_API_* and custom-prefixed Redis env vars', () => {
+    const keys = [
+      'UPSTASH_REDIS_REST_URL',
+      'UPSTASH_REDIS_REST_TOKEN',
+      'KV_REST_API_URL',
+      'KV_REST_API_TOKEN',
+      'CUSTOM_KV_REST_API_URL',
+      'CUSTOM_KV_REST_API_TOKEN',
+    ]
+    const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]))
+    try {
+      for (const k of keys) delete process.env[k]
+      expect(isRedisConfigured()).toBe(false)
+      process.env.KV_REST_API_URL = 'https://kv.example.upstash.io'
+      process.env.KV_REST_API_TOKEN = 'tok'
+      expect(isRedisConfigured()).toBe(true)
+      delete process.env.KV_REST_API_URL
+      delete process.env.KV_REST_API_TOKEN
+      process.env.CUSTOM_KV_REST_API_URL = 'https://custom.upstash.io'
+      process.env.CUSTOM_KV_REST_API_TOKEN = 'tok2'
+      expect(isRedisConfigured()).toBe(true)
+      process.env.CUSTOM_KV_REST_API_URL = 'redis://not-rest'
+      expect(isRedisConfigured()).toBe(false)
+    } finally {
+      for (const k of keys) {
+        if (saved[k] === undefined) delete process.env[k]
+        else process.env[k] = saved[k]
+      }
+    }
+  })
+
+  it('never crashes on Vercel without Redis (uses /tmp fallback) and returns JSON 500 on storage errors', async () => {
+    const invoke = async (
+      handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>,
+      reqInput: { method: string; url: string; headers?: Record<string, string>; body?: unknown },
+    ) => {
+      let statusCode = 200
+      let rawBody = ''
+      const headers = new Map<string, string | string[]>()
+      const req = {
+        method: reqInput.method,
+        url: reqInput.url,
+        headers: reqInput.headers ?? {},
+        body: reqInput.body,
+        socket: { remoteAddress: '127.0.0.9' },
+      } as unknown as IncomingMessage
+      const res = {
+        writableEnded: false,
+        get statusCode() {
+          return statusCode
+        },
+        set statusCode(code: number) {
+          statusCode = code
+        },
+        getHeader(name: string) {
+          return headers.get(name.toLowerCase())
+        },
+        setHeader(name: string, value: string | string[]) {
+          headers.set(name.toLowerCase(), value)
+        },
+        end(chunk?: string) {
+          rawBody += chunk ?? ''
+        },
+      } as unknown as ServerResponse
+      await handler(req, res)
+      return { statusCode, data: JSON.parse(rawBody || '{}') as Record<string, unknown> }
+    }
+
+    const envKeys = ['VERCEL', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'TEAMS_WEBHOOK_URL']
+    const saved = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]))
+    const origFetch = globalThis.fetch
+    try {
+      process.env.VERCEL = '1'
+      delete process.env.UPSTASH_REDIS_REST_URL
+      delete process.env.UPSTASH_REDIS_REST_TOKEN
+      delete process.env.TEAMS_WEBHOOK_URL
+      resetLocalFallbackForTest()
+      const creatorKey = 'ck_vercelfallback1234567890ab'
+      const report = {
+        id: 'rep-vercel-tmp',
+        clientName: 'Tmp Co',
+        reportPeriod: '2026-12',
+        title: 'Tmp',
+        records: [],
+        updatedAt: '2026-12-22T00:00:00Z',
+      }
+      const saved1 = await invoke(shareManageHandler, {
+        method: 'POST',
+        url: '/api/share/manage',
+        headers: { 'x-creator-key': creatorKey },
+        body: { action: 'saveReport', reportId: report.id, report, skipOneDriveFlow: true },
+      })
+      expect(saved1.statusCode).toBe(200)
+      const listed = await invoke(shareManageHandler, {
+        method: 'POST',
+        url: '/api/share/manage',
+        headers: { 'x-creator-key': creatorKey },
+        body: { action: 'listMyReports' },
+      })
+      expect(listed.data.redisConfigured).toBe(false)
+      const del = await invoke(shareManageHandler, {
+        method: 'POST',
+        url: '/api/share/manage',
+        headers: { 'x-creator-key': creatorKey },
+        body: { action: 'deleteReport', reportId: report.id },
+      })
+      expect(del.statusCode).toBe(200)
+
+      // Redis outage -> structured JSON 500 instead of an unhandled crash
+      process.env.UPSTASH_REDIS_REST_URL = 'https://broken-redis.local'
+      process.env.UPSTASH_REDIS_REST_TOKEN = 'x'
+      globalThis.fetch = vi.fn(async () => new Response('boom', { status: 500 })) as typeof fetch
+      const m = await invoke(shareManageHandler, {
+        method: 'POST',
+        url: '/api/share/manage',
+        headers: { 'x-creator-key': creatorKey },
+        body: { action: 'saveReport', reportId: report.id, report, skipOneDriveFlow: true },
+      })
+      expect(m.statusCode).toBe(500)
+      expect(String(m.data.error)).toContain('Redis')
+      const s = await invoke(shareIndexHandler, { method: 'GET', url: '/api/share?token=tk_x' })
+      expect(s.statusCode).toBe(500)
+      const c = await invoke(oneDriveCallbackHandler, {
+        method: 'GET',
+        url: '/api/share/onedrive-callback?event=fileDeleted&sig=abc&fileName=a.xlsx',
+      })
+      expect([403, 500]).toContain(c.statusCode)
+    } finally {
+      for (const k of envKeys) {
+        if (saved[k] === undefined) delete process.env[k]
+        else process.env[k] = saved[k]
+      }
+      globalThis.fetch = origFetch
+      resetLocalFallbackForTest()
     }
   })
 })

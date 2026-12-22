@@ -46,7 +46,18 @@ function getQueryToken(req: IncomingMessage): string {
   return (url.searchParams.get('token') ?? '').trim()
 }
 
+// Top-level error boundary: never let an exception crash the serverless function
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  try {
+    await handleShareRequest(req, res)
+  } catch (err) {
+    if (!res.writableEnded) {
+      sendJson(res, 500, { error: err instanceof Error ? err.message : 'Internal server error.' })
+    }
+  }
+}
+
+async function handleShareRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
   // Lightweight per-IP rate limiting before hitting Upstash Redis
   const rate = checkIpRateLimit(req)
   if (!rate.allowed) {

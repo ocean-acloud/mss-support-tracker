@@ -27,7 +27,18 @@ function extractBaseName(raw: string): string {
   return (parts[parts.length - 1] ?? '').trim()
 }
 
+// Top-level error boundary: never let an exception crash the serverless function
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  try {
+    await handleCallbackRequest(req, res)
+  } catch (err) {
+    if (!res.writableEnded) {
+      sendJson(res, 500, { error: err instanceof Error ? err.message : 'Internal server error.' })
+    }
+  }
+}
+
+async function handleCallbackRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (req.method !== 'GET' && req.method !== 'POST') {
     sendJson(res, 405, { error: 'Method not allowed' })
     return
