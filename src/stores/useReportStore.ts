@@ -1098,6 +1098,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       minutes: Math.max(0, Math.round(draft.minutes)),
       ticketNo: normalizedTicketNo,
       ticketUrl: resolveTicketUrl(normalizedTicketNo),
+      ticketCreatedAt: (draft.ticketCreatedAt ?? '').trim() || nowIso,
       timerStartedAt: null,
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -1136,6 +1137,9 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     rec.ticketNo = normalizedTicketNo
     if (ticketChanged || !rec.ticketUrl) {
       rec.ticketUrl = resolveTicketUrl(normalizedTicketNo)
+    }
+    if (draft.ticketCreatedAt && draft.ticketCreatedAt.trim()) {
+      rec.ticketCreatedAt = draft.ticketCreatedAt.trim()
     }
     rec.updatedAt = nowIso
     activeReport.value.updatedAt = nowIso
@@ -1327,16 +1331,19 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       const nextCat = ticket.category.trim()
       const nextSub = (ticket.subCategory ?? '').trim()
       const nextUrl = resolveTicketUrl(k, ticket.url)
-      if (!nextService && !nextCat && !nextSub && !nextUrl) continue
+      const nextCreated = (ticket.createdAt ?? '').trim()
+      if (!nextService && !nextCat && !nextSub && !nextUrl && !nextCreated) continue
       if (
         rec.serviceType !== nextService ||
         rec.category !== nextCat ||
         rec.subCategory !== nextSub ||
+        (nextCreated && rec.ticketCreatedAt !== nextCreated) ||
         (nextUrl && rec.ticketUrl !== nextUrl)
       ) {
         rec.serviceType = nextService
         rec.category = nextCat
         rec.subCategory = nextSub
+        if (nextCreated) rec.ticketCreatedAt = nextCreated
         if (nextUrl) rec.ticketUrl = nextUrl
         rec.updatedAt = new Date().toISOString()
         changed = true
@@ -1735,6 +1742,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
           minutes: Math.max(0, Math.round(ticket.loggedMinutes ?? 0)),
           ticketNo: normalizedKey,
           ticketUrl: resolveTicketUrl(normalizedKey, ticket.url),
+          ticketCreatedAt: (ticket.createdAt ?? '').trim() || nowIso,
           timerStartedAt: null,
           createdAt: nowIso,
           updatedAt: nowIso,

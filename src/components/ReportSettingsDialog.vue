@@ -154,7 +154,7 @@ function handleCreateNew() {
                         </span>
                       </div>
                       <p class="mt-0.5 text-xs text-slate-500 tabular-nums">
-                        {{ rep.reportPeriod }} &middot; {{ rep.records.length }} record{{ rep.records.length === 1 ? '' : 's' }} &middot; {{ formatMinutes(sumMinutes(rep.records)) }}
+                        {{ rep.records.length }} record{{ rep.records.length === 1 ? '' : 's' }} &middot; {{ formatMinutes(sumMinutes(rep.records)) }}
                       </p>
                     </div>
 
@@ -208,20 +208,6 @@ function handleCreateNew() {
                       />
                     </div>
                   </div>
-
-                  <div>
-                    <label for="rep-period" class="block text-xs font-medium text-slate-700">
-                      Report Period
-                    </label>
-                    <input
-                      id="rep-period"
-                      v-model="editForm.reportPeriod"
-                      type="text"
-                      required
-                      placeholder="YYYY-MM"
-                      class="mt-1 block h-9 w-full rounded-md border border-slate-300 px-3 text-sm text-slate-900 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600"
-                    />
-                  </div>
                 </div>
 
                 <div>
@@ -264,18 +250,6 @@ function handleCreateNew() {
                         placeholder="Search or enter client..."
                       />
                     </div>
-                  </div>
-                  <div>
-                    <label for="new-rep-period" class="block text-xs font-medium text-slate-700">
-                      Period
-                    </label>
-                    <input
-                      id="new-rep-period"
-                      v-model="newForm.reportPeriod"
-                      type="text"
-                      placeholder="YYYY-MM"
-                      class="mt-1 block h-9 w-full rounded-md border border-slate-300 px-3 text-sm text-slate-900 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600"
-                    />
                   </div>
                 </div>
                 <div class="flex justify-end gap-2 pt-2">

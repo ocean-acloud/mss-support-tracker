@@ -174,7 +174,7 @@ describe('shareStore security primitives', () => {
     expect(r1.itemApplication).toBe('Exchange Admin')
 
     const excel = buildServerReportExcel(merged)
-    expect(excel.fileName).toBe('MSS-Report_Client-A_2026-12.xlsx')
+    expect(excel.fileName).toBe('MSS-Report_Client-A.xlsx')
     expect(excel.excelBase64.length).toBeGreaterThan(20)
     expect(excel.totalTime).toBe('1:05')
   })
@@ -569,7 +569,7 @@ describe('shareStore security primitives', () => {
       const delCbUrl = new URL(await buildFileDeletedCallbackUrl('https://app.example.com'))
       const echoRes = await invokeHandler(oneDriveCallbackHandler, {
         method: 'GET',
-        url: `${delCbUrl.pathname}${delCbUrl.search}&fileName=${encodeURIComponent('MSS-Report_Echo-Co_2026-12.xlsx')}`,
+        url: `${delCbUrl.pathname}${delCbUrl.search}&fileName=${encodeURIComponent('MSS-Report_Echo-Co.xlsx')}`,
       })
       expect(echoRes.statusCode).toBe(200)
       expect(echoRes.data.ignored).toBe('app_initiated')
@@ -577,7 +577,7 @@ describe('shareStore security primitives', () => {
       // External OneDrive delete removes rep-cb-1, revokes its token, and records tombstone
       const extDel = await invokeHandler(oneDriveCallbackHandler, {
         method: 'GET',
-        url: `${delCbUrl.pathname}${delCbUrl.search}&fileName=${encodeURIComponent('MSS-Report_Frontier-Wealth_2026-12.xlsx')}`,
+        url: `${delCbUrl.pathname}${delCbUrl.search}&fileName=${encodeURIComponent('MSS-Report_Frontier-Wealth.xlsx')}`,
       })
       expect(extDel.statusCode).toBe(200)
       expect(extDel.data.deletedReportIds).toEqual(['rep-cb-1'])
@@ -617,7 +617,7 @@ describe('shareStore security primitives', () => {
       expect(ensureOwner.data.synced).toBe(true)
       expect(
         webhookCalls.some(
-          (c) => c.action === 'upsert' && c.fileName === 'MSS-Report_Alpha-Co_2026-12.xlsx',
+          (c) => c.action === 'upsert' && c.fileName === 'MSS-Report_Alpha-Co.xlsx',
         ),
       ).toBe(true)
 
@@ -631,7 +631,7 @@ describe('shareStore security primitives', () => {
       expect(ensureShared.data.synced).toBe(true)
       expect(
         webhookCalls.some(
-          (c) => c.action === 'upsert' && c.fileName === 'MSS-Report_Alpha-Co_2026-12.xlsx',
+          (c) => c.action === 'upsert' && c.fileName === 'MSS-Report_Alpha-Co.xlsx',
         ),
       ).toBe(true)
 
@@ -651,12 +651,12 @@ describe('shareStore security primitives', () => {
       await new Promise((r) => setTimeout(r, 20))
       expect(
         webhookCalls.some(
-          (c) => c.action === 'upsert' && c.fileName === 'MSS-Report_Beta-Co_2026-12.xlsx',
+          (c) => c.action === 'upsert' && c.fileName === 'MSS-Report_Beta-Co.xlsx',
         ),
       ).toBe(true)
       expect(
         webhookCalls.some(
-          (c) => c.action === 'delete' && c.fileName === 'MSS-Report_Alpha-Co_2026-12.xlsx',
+          (c) => c.action === 'delete' && c.fileName === 'MSS-Report_Alpha-Co.xlsx',
         ),
       ).toBe(true)
     } finally {

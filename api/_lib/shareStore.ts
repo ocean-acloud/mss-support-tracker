@@ -24,6 +24,7 @@ export interface SharedSupportRecord {
   remainderSeconds?: number
   ticketNo: string
   ticketUrl?: string
+  ticketCreatedAt?: string
   timerStartedAt: number | null
   createdAt: string
   updatedAt: string
@@ -1317,7 +1318,25 @@ const SERVER_REPORT_COLUMNS = [
   'Engineer',
   'Time Spent (h:mm)',
   'Ticket No',
+  'Created',
 ] as const
+
+// Newest created first (so newest month first); mirrors src/utils/month.ts
+function sortServerRecordsNewestFirst(records: SharedSupportRecord[]): SharedSupportRecord[] {
+  const ts = (r: SharedSupportRecord) => {
+    const t = Date.parse((r.ticketCreatedAt || r.createdAt || '').trim())
+    return Number.isFinite(t) ? t : 0
+  }
+  return records
+    .map((rec, index) => ({ rec, index, t: ts(rec) }))
+    .sort((a, b) => b.t - a.t || a.index - b.index)
+    .map((entry) => entry.rec)
+}
+
+function serverDateOnly(r: SharedSupportRecord): string {
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec((r.ticketCreatedAt || r.createdAt || '').trim())
+  return m ? m[1] : ''
+}
 
 function sanitizeServerFilenameSegment(raw: string): string {
   return (
@@ -1356,6 +1375,7 @@ function normalizeServerRecord(raw: unknown): SharedSupportRecord | null {
         : 0,
     ticketNo: typeof r.ticketNo === 'string' ? r.ticketNo : '',
     ticketUrl: typeof r.ticketUrl === 'string' ? r.ticketUrl : undefined,
+    ticketCreatedAt: typeof r.ticketCreatedAt === 'string' ? r.ticketCreatedAt : undefined,
     timerStartedAt:
       typeof r.timerStartedAt === 'number' && Number.isFinite(r.timerStartedAt)
         ? r.timerStartedAt
@@ -1369,10 +1389,11 @@ export function buildServerReportExcel(
   report: SharedReportPayload,
   prefix = 'MSS-Report',
 ): { fileName: string; excelBase64: string; totalTime: string } {
-  const records = (Array.isArray(report.records) ? report.records : [])
-    .map(normalizeServerRecord)
-    .filter((r): r is SharedSupportRecord => r !== null)
-
+  const records = sortServerRecordsNewestFirst(
+    (Array.isArray(report.records) ? report.records : [])
+      .map(normalizeServerRecord)
+      .filter((r): r is SharedSupportRecord => r !== null),
+  )
   const headerRow: string[] = [...SERVER_REPORT_COLUMNS]
   const dataRows: Array<Array<string | number>> = records.map((rec, idx) => [
     idx + 1,
@@ -1384,11 +1405,12 @@ export function buildServerReportExcel(
     rec.engineer,
     formatServerMinutes(rec.minutes),
     rec.ticketNo,
+    serverDateOnly(rec),
   ])
 
   const totalMinutes = records.reduce((acc, rec) => acc + rec.minutes, 0)
   const totalTime = formatServerMinutes(totalMinutes)
-  const totalRow: Array<string | number> = ['', '', '', '', '', '', 'Total', totalTime, '']
+  const totalRow: Array<string | number> = ['', '', '', '', '', '', 'Total', totalTime, '', '']
 
   const sheetData = [headerRow, ...dataRows, totalRow]
   const worksheet = XLSX.utils.aoa_to_sheet(sheetData)
@@ -1428,9 +1450,8 @@ export function buildServerReportExcel(
 
   const safePrefix = sanitizeServerFilenameSegment(prefix)
   const safeClient = sanitizeServerFilenameSegment(report.clientName || 'Report')
-  const safePeriod = sanitizeServerFilenameSegment(report.reportPeriod || 'Current')
   return {
-    fileName: `${safePrefix}_${safeClient}_${safePeriod}.xlsx`,
+    fileName: `${safePrefix}_${safeClient}.xlsx`,
     excelBase64,
     totalTime,
   }
@@ -1445,6 +1466,7 @@ const SCALAR_RECORD_FIELDS = [
   'engineer',
   'ticketNo',
   'ticketUrl',
+  'ticketCreatedAt',
 ] as const
 
 function mergeTwoRecords(

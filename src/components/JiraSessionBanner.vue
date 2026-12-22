@@ -44,7 +44,7 @@ const currentRangeLabel = computed(
       isGloballyLocked ? 'pointer-events-none select-none opacity-50' : '',
     ]"
   >
-    <div class="mx-auto flex max-w-7xl flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+    <div class="flex w-full flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
       <div class="flex items-start gap-2.5 sm:items-center">
         <CheckCircle2
           v-if="session.status === 'connected'"
@@ -73,7 +73,7 @@ const currentRangeLabel = computed(
                 <span>Loading older tickets...</span>
               </span>
               <span
-                v-if="session.fromExtension && session.extensionVersion !== '1.1.1'"
+                v-if="session.fromExtension && session.extensionVersion !== '1.2.0'"
                 class="ml-1.5 inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800"
               >
                 Extension update ready — click Reload on MSS Jira Session Bridge in chrome://extensions

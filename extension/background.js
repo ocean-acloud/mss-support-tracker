@@ -1,4 +1,4 @@
-const EXTENSION_VERSION = '1.1.1'
+const EXTENSION_VERSION = '1.2.0'
 const fieldDiscoveryCache = new Map()
 const metadataCache = new Map()
 const METADATA_CACHE_TTL_MS = 5 * 60 * 1000
@@ -831,6 +831,7 @@ function mapJiraIssue(issue, discovered, baseUrl) {
     application: '',
     priority: fields.priority && fields.priority.name ? fields.priority.name : 'Medium',
     updatedAt: fields.updated || new Date().toISOString(),
+    createdAt: fields.created || '',
     loggedMinutes: timeSpentSeconds > 0 ? Math.round(timeSpentSeconds / 60) : 0,
   }
 }
@@ -868,6 +869,7 @@ async function fetchJiraTickets(payload) {
     'issuetype',
     'priority',
     'updated',
+    'created',
     'timespent',
     ...discovered.companyFieldIds,
     ...discovered.serviceTypeFieldIds,

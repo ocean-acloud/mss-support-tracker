@@ -11,11 +11,11 @@ export function sanitizeFilenameSegment(raw: string): string {
   )
 }
 
+// One workbook per client holds every month; the month lives in each row's Created column.
 export function buildReportFileName(report: ReportDocument, prefix = 'MSS-Report'): string {
   const safePrefix = sanitizeFilenameSegment(prefix)
   const safeClient = sanitizeFilenameSegment(report.clientName)
-  const safePeriod = sanitizeFilenameSegment(report.reportPeriod)
-  return `${safePrefix}_${safeClient}_${safePeriod}.xlsx`
+  return `${safePrefix}_${safeClient}.xlsx`
 }
 
 /**
@@ -42,7 +42,7 @@ export function buildDirectOneDriveSheetUrl(baseOrFolderUrl: string, fileName: s
       segments.pop()
     }
     const encodedFolder = segments.map((s) => encodeURIComponent(s)).join('/')
-    return `${parsed.origin}/${encodedFolder}/${encodeURIComponent(cleanFile)}?web=1`
+    return `${parsed.origin}/${encodedFolder}/${encodeURIComponent(cleanFile)}?web=1&action=view`
   }
 
   if (/\/:x:\//i.test(parsed.pathname)) {
@@ -54,5 +54,5 @@ export function buildDirectOneDriveSheetUrl(baseOrFolderUrl: string, fileName: s
   }
 
   const cleanPath = parsed.pathname.replace(/\/+$/, '')
-  return `${parsed.origin}${cleanPath}/${encodeURIComponent(cleanFile)}?web=1`
+  return `${parsed.origin}${cleanPath}/${encodeURIComponent(cleanFile)}?web=1&action=view`
 }

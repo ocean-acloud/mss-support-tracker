@@ -14,12 +14,22 @@ import {
 import { computed, ref } from 'vue'
 import { Bar, Doughnut } from 'vue-chartjs'
 import type { SupportRecord } from '../types/report'
+import { ALL_MONTHS, filterByMonth, formatMonthLabel, listMonthKeys, recordMonthKey } from '../utils/month'
 import { formatMinutes } from '../utils/time'
+import MonthSelect from './MonthSelect.vue'
 
 ChartJS.register(ArcElement, BarElement, CategoryScale, LinearScale, Tooltip, Legend)
 
-const props = defineProps<{
-  records: SupportRecord[]
+const props = withDefaults(
+  defineProps<{
+    records: SupportRecord[]
+    selectedMonth?: string
+  }>(),
+  { selectedMonth: ALL_MONTHS },
+)
+
+const emit = defineEmits<{
+  'update:selectedMonth': [month: string]
 }>()
 
 const thirdChartMode = ref<0 | 1>(0) // 0 = Application, 1 = Ticket
@@ -57,24 +67,74 @@ function groupMinutesBy(
     .sort((a, b) => b.minutes - a.minutes)
 }
 
+const availableMonths = computed<string[]>(() =>
+  listMonthKeys(props.records.map(recordMonthKey)),
+)
+
+const activeMonth = computed<string>(() => props.selectedMonth || ALL_MONTHS)
+
+const scopedRecords = computed<SupportRecord[]>(() =>
+  filterByMonth(props.records, activeMonth.value),
+)
+
+const byMonth = computed(() => {
+  const map = new Map<string, number>()
+  for (const record of props.records) {
+    const key = recordMonthKey(record) || 'UNKNOWN'
+    const next = (map.get(key) ?? 0) + Math.max(0, Math.round(record.minutes))
+    map.set(key, next)
+  }
+  const orderedKeys = Array.from(map.keys()).sort((a, b) => {
+    if (a === 'UNKNOWN') return 1
+    if (b === 'UNKNOWN') return -1
+    return b.localeCompare(a)
+  })
+  return orderedKeys
+    .map((key) => ({
+      key,
+      label: key === 'UNKNOWN' ? 'Unknown' : formatMonthLabel(key),
+      minutes: map.get(key) ?? 0,
+    }))
+    .filter((item) => item.minutes > 0)
+})
+
+const monthChartData = computed<ChartData<'bar'>>(() => ({
+  labels: byMonth.value.map((d) => d.label),
+  datasets: [
+    {
+      label: 'Minutes',
+      data: byMonth.value.map((d) => d.minutes),
+      backgroundColor: byMonth.value.map((d) =>
+        activeMonth.value === ALL_MONTHS || activeMonth.value === d.key ? '#4f46e5' : '#94a3b8',
+      ),
+      borderRadius: 4,
+      barThickness: 20,
+    },
+  ],
+}))
+
 const byCategory = computed(() =>
-  groupMinutesBy(props.records, (r) => r.category, 'Uncategorized'),
+  groupMinutesBy(scopedRecords.value, (r) => r.category, 'Uncategorized'),
 )
 
 const byEngineer = computed(() =>
-  groupMinutesBy(props.records, (r) => r.engineer, 'Unassigned'),
+  groupMinutesBy(scopedRecords.value, (r) => r.engineer, 'Unassigned'),
 )
 
 const byApplication = computed(() =>
-  groupMinutesBy(props.records, (r) => r.itemApplication, 'Unspecified App'),
+  groupMinutesBy(scopedRecords.value, (r) => r.itemApplication, 'Unspecified App'),
 )
 
 const byTicket = computed(() =>
-  groupMinutesBy(props.records, (r) => r.ticketNo, 'No Ticket'),
+  groupMinutesBy(scopedRecords.value, (r) => r.ticketNo, 'No Ticket'),
 )
 
 const hasTimeData = computed(() =>
   props.records.some((r) => Math.max(0, Math.round(r.minutes)) > 0),
+)
+
+const hasScopedTimeData = computed(() =>
+  scopedRecords.value.some((r) => Math.max(0, Math.round(r.minutes)) > 0),
 )
 
 const categoryChartData = computed<ChartData<'doughnut'>>(() => ({
@@ -183,6 +243,40 @@ const horizontalBarOptions: ChartOptions<'bar'> = {
   </div>
 
   <div v-else class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+    <!-- Monthly Comparison -->
+    <section class="rounded-lg border border-slate-200 bg-white p-5 lg:col-span-2">
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h2 class="text-sm font-semibold text-slate-900">Time by Month</h2>
+          <p class="text-xs text-slate-500">
+            Total hours and minutes per ticket creation month (newest first)
+          </p>
+        </div>
+
+        <MonthSelect
+          :model-value="activeMonth"
+          :months="availableMonths"
+          @update:model-value="(m) => emit('update:selectedMonth', m)"
+        />
+      </div>
+      <div class="mt-4 h-64">
+        <Bar :data="monthChartData" :options="horizontalBarOptions" />
+      </div>
+    </section>
+
+    <div
+      v-if="!hasScopedTimeData"
+      class="rounded-lg border border-slate-200 bg-white px-6 py-12 text-center lg:col-span-2"
+    >
+      <p class="text-sm font-medium text-slate-900">
+        No logged time for {{ formatMonthLabel(activeMonth) }}
+      </p>
+      <p class="mt-1 text-sm text-slate-500">
+        Choose another month above or switch back to all months to inspect breakdowns.
+      </p>
+    </div>
+
+    <template v-else>
     <!-- Category Breakdown -->
     <section class="rounded-lg border border-slate-200 bg-white p-5">
       <div class="flex items-center justify-between">
@@ -258,5 +352,6 @@ const horizontalBarOptions: ChartOptions<'bar'> = {
         <Bar :data="appOrTicketChartData" :options="horizontalBarOptions" />
       </div>
     </section>
+    </template>
   </div>
 </template>

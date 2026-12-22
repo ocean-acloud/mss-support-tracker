@@ -79,7 +79,7 @@ const emit = defineEmits<{
 
 <template>
   <header class="border-b border-slate-200 bg-white">
-    <div class="mx-auto flex max-w-7xl flex-col gap-3 px-4 py-3.5 sm:px-6 lg:flex-row lg:items-center lg:justify-between lg:px-8">
+    <div class="flex w-full flex-col gap-3 px-4 py-3.5 sm:px-6 lg:flex-row lg:items-center lg:justify-between lg:px-8">
       <!-- Left: App Title + Space & Company Searchable Selectors -->
       <div class="flex flex-wrap items-center gap-3">
         <div class="flex items-center gap-2.5">

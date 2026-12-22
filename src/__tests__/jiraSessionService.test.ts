@@ -24,6 +24,7 @@ const TEST_TICKETS: JiraTicket[] = [
     application: '',
     priority: 'High',
     updatedAt: '2026-12-16T14:20:00Z',
+    createdAt: '2026-12-02T10:00:00Z',
     loggedMinutes: 95,
   },
   {
@@ -41,6 +42,7 @@ const TEST_TICKETS: JiraTicket[] = [
     application: '',
     priority: 'Medium',
     updatedAt: '2026-12-14T18:30:00Z',
+    createdAt: '2026-11-20T10:00:00Z',
     loggedMinutes: 60,
   },
   {
@@ -58,6 +60,7 @@ const TEST_TICKETS: JiraTicket[] = [
     application: '',
     priority: 'High',
     updatedAt: '2026-12-17T09:15:00Z',
+    createdAt: '2026-12-10T09:00:00Z',
     loggedMinutes: 135,
   },
 ]
@@ -142,6 +145,7 @@ describe('jiraSessionService', () => {
       serviceType: 'Incident',
       category: 'ALL',
       search: '',
+      month: 'ALL',
       hideImported: false,
     })
     expect(bySpaceAndServiceType.map((t) => t.key)).toEqual(['MSS-1042'])
@@ -157,6 +161,7 @@ describe('jiraSessionService', () => {
         serviceType: 'ALL',
         category: 'ALL',
         search: '',
+        month: 'ALL',
         hideImported: true,
       },
       new Set(['MSS-1042']),
@@ -172,9 +177,25 @@ describe('jiraSessionService', () => {
       serviceType: 'ALL',
       category: 'ALL',
       search: 'deadlock',
+      month: 'ALL',
       hideImported: false,
     })
     expect(bySearch.map((t) => t.key)).toEqual(['OPS-1051'])
+
+    expect(options.months).toEqual(['2026-12', '2026-11'])
+    const byMonth = filterJiraTickets(tickets, {
+      space: 'ALL',
+      company: 'ALL',
+      reporter: 'ALL',
+      assignee: 'ALL',
+      status: 'ALL',
+      serviceType: 'ALL',
+      category: 'ALL',
+      search: '',
+      month: '2026-11',
+      hideImported: false,
+    })
+    expect(byMonth.map((t) => t.key)).toEqual(['MSS-1048'])
   })
 
   it('fails fast via JIRA_PING when no extension content script responds', async () => {

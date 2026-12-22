@@ -8,6 +8,7 @@ import {
 } from '@headlessui/vue'
 import { computed, ref, watch } from 'vue'
 import { DEFAULT_CATEGORIES, type SupportRecord, type SupportRecordDraft } from '../types/report'
+import { dateOnlyOf, recordCreatedIso } from '../utils/month'
 import { formatMinutes, parseTimeInput } from '../utils/time'
 import ClientCombobox from './ClientCombobox.vue'
 
@@ -32,6 +33,7 @@ const itemApplication = ref('')
 const engineer = ref('')
 const timeInput = ref('0:00')
 const ticketNo = ref('')
+const ticketCreatedDate = ref('')
 const validationError = ref<string | null>(null)
 
 const isEditing = computed(() => props.record !== null)
@@ -52,6 +54,7 @@ watch(
       engineer.value = rec.engineer
       timeInput.value = formatMinutes(rec.minutes)
       ticketNo.value = rec.ticketNo
+      ticketCreatedDate.value = dateOnlyOf(recordCreatedIso(rec))
     } else {
       serviceType.value = props.availableServiceTypes[0] || DEFAULT_CATEGORIES[0]
       category.value = ''
@@ -61,6 +64,7 @@ watch(
       engineer.value = ''
       timeInput.value = '0:00'
       ticketNo.value = ''
+      ticketCreatedDate.value = dateOnlyOf(new Date().toISOString())
     }
   },
   { immediate: true },
@@ -107,6 +111,7 @@ function handleSubmit() {
       engineer: engineer.value.trim(),
       minutes: parsedMinutes,
       ticketNo: ticketNo.value.trim().toUpperCase(),
+      ticketCreatedAt: ticketCreatedDate.value ? `${ticketCreatedDate.value}T00:00:00.000Z` : undefined,
     },
   })
 }
@@ -248,29 +253,46 @@ function handleSubmit() {
                   </div>
                 </div>
 
-                <!-- Manual Time Spent -->
-                <div>
-                  <div class="flex items-center justify-between">
-                    <label for="rec-time" class="block text-xs font-medium text-slate-700">
-                      Time Spent (h:mm)
-                    </label>
-                    <span
-                      v-if="parsedMinutesPreview !== null"
-                      class="text-xs font-medium text-indigo-600 tabular-nums"
-                    >
-                      Normalized: {{ formatMinutes(parsedMinutesPreview) }}
-                    </span>
+                <!-- Manual Time Spent & Created Date -->
+                <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <div class="flex items-center justify-between">
+                      <label for="rec-time" class="block text-xs font-medium text-slate-700">
+                        Time Spent (h:mm)
+                      </label>
+                      <span
+                        v-if="parsedMinutesPreview !== null"
+                        class="text-xs font-medium text-indigo-600 tabular-nums"
+                      >
+                        Normalized: {{ formatMinutes(parsedMinutesPreview) }}
+                      </span>
+                    </div>
+                    <input
+                      id="rec-time"
+                      v-model="timeInput"
+                      type="text"
+                      placeholder="1:30 or 90"
+                      class="mt-1 block h-9 w-full rounded-md border border-slate-300 px-3 text-sm text-slate-900 tabular-nums placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                    />
+                    <p class="mt-1 text-xs text-slate-500">
+                      Accepts h:mm (e.g. 1:30), total minutes (e.g. 90), or 1h 30m. You can also use the row timer.
+                    </p>
                   </div>
-                  <input
-                    id="rec-time"
-                    v-model="timeInput"
-                    type="text"
-                    placeholder="1:30 or 90"
-                    class="mt-1 block h-9 w-full rounded-md border border-slate-300 px-3 text-sm text-slate-900 tabular-nums placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600"
-                  />
-                  <p class="mt-1 text-xs text-slate-500">
-                    Accepts h:mm (e.g. 1:30), total minutes (e.g. 90), or 1h 30m. You can also use the row timer.
-                  </p>
+
+                  <div>
+                    <label for="rec-created" class="block text-xs font-medium text-slate-700">
+                      Created Date
+                    </label>
+                    <input
+                      id="rec-created"
+                      v-model="ticketCreatedDate"
+                      type="date"
+                      class="mt-1 block h-9 w-full rounded-md border border-slate-300 px-3 text-sm text-slate-900 tabular-nums focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                    />
+                    <p class="mt-1 text-xs text-slate-500">
+                      Used for monthly filtering, sorting, and analytics.
+                    </p>
+                  </div>
                 </div>
 
                 <p

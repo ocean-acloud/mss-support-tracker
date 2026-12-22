@@ -19,7 +19,9 @@ import {
   type JiraTicket,
 } from '../types/report'
 import { formatMinutes } from '../utils/time'
+import { dateOnlyOf } from '../utils/month'
 import ClientCombobox from './ClientCombobox.vue'
+import MonthSelect from './MonthSelect.vue'
 
 const props = defineProps<{
   session: JiraSessionInfo
@@ -60,6 +62,7 @@ const filters = reactive<JiraFilterState>({
   serviceType: 'ALL',
   category: 'ALL',
   search: '',
+  month: 'ALL',
   hideImported: false,
 })
 
@@ -94,9 +97,17 @@ const companyOptions = computed(() => {
   return Array.from(set).sort((a, b) => a.localeCompare(b))
 })
 
-const filteredTickets = computed(() =>
-  filterJiraTickets(props.tickets, filters, props.existingTicketNos),
-)
+// Newest created first, so the newest month is always at the top
+const filteredTickets = computed(() => {
+  const ts = (t: JiraTicket) => {
+    const v = Date.parse(t.createdAt ?? '')
+    return Number.isFinite(v) ? v : 0
+  }
+  return filterJiraTickets(props.tickets, filters, props.existingTicketNos)
+    .map((ticket, index) => ({ ticket, index, t: ts(ticket) }))
+    .sort((a, b) => b.t - a.t || a.index - b.index)
+    .map((entry) => entry.ticket)
+})
 
 // Keep selection aligned with still-existing tickets when list refreshes
 watch(
@@ -159,6 +170,7 @@ function resetFilters() {
   filters.serviceType = 'ALL'
   filters.category = 'ALL'
   filters.search = ''
+  filters.month = 'ALL'
   filters.hideImported = false
   emit('selectCompanyScope', 'ALL')
   emit('selectSpace', 'ALL')
@@ -312,6 +324,20 @@ function handleImport() {
               </ListboxOptions>
             </div>
           </Listbox>
+        </div>
+
+        <!-- Month Filter (ticket created) -->
+        <div>
+          <label class="block text-xs font-medium text-slate-600">Created Month</label>
+          <div class="mt-1">
+            <MonthSelect
+              v-model="filters.month"
+              :months="filterOptions.months"
+              :disabled="isGloballyLocked || isFetching"
+              label="Created"
+              class="block [&_button]:w-full"
+            />
+          </div>
         </div>
 
         <!-- Service Type Searchable Filter -->
@@ -515,6 +541,9 @@ function handleImport() {
                 Ticket
               </th>
               <th scope="col" class="px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
+                Created
+              </th>
+              <th scope="col" class="px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
                 Space
               </th>
               <th scope="col" class="px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
@@ -589,6 +618,9 @@ function handleImport() {
                 >
                   Imported
                 </span>
+              </td>
+              <td class="whitespace-nowrap px-3.5 py-3 text-slate-600 tabular-nums">
+                {{ dateOnlyOf(ticket.createdAt) || '—' }}
               </td>
               <td class="whitespace-nowrap px-3.5 py-3 text-slate-600">
                 {{ ticket.space || '—' }}

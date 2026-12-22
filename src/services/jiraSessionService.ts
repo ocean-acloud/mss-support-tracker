@@ -5,6 +5,7 @@ import type {
   JiraSessionInfo,
   JiraTicket,
 } from '../types/report'
+import { listMonthKeys, monthKeyOf } from '../utils/month'
 
 export interface JiraFetchTicketsOptions {
   spaceKey?: string
@@ -364,6 +365,7 @@ export interface JiraFilterOptions {
   statuses: string[]
   serviceTypes: string[]
   categories: string[]
+  months: string[]
 }
 
 export function extractFilterOptions(tickets: ReadonlyArray<JiraTicket>): JiraFilterOptions {
@@ -380,6 +382,7 @@ export function extractFilterOptions(tickets: ReadonlyArray<JiraTicket>): JiraFi
     statuses: uniqueSorted(tickets.map((t) => t.status)),
     serviceTypes: uniqueSorted(tickets.map((t) => t.serviceType ?? '')),
     categories: uniqueSorted(tickets.map((t) => t.category)),
+    months: listMonthKeys(tickets.map((t) => monthKeyOf(t.createdAt))),
   }
 }
 
@@ -408,6 +411,7 @@ export function filterJiraTickets(
     if (filters.status !== 'ALL' && ticket.status !== filters.status) return false
     if (filters.serviceType !== 'ALL' && (ticket.serviceType ?? '') !== filters.serviceType) return false
     if (filters.category !== 'ALL' && ticket.category !== filters.category) return false
+    if (filters.month && filters.month !== 'ALL' && monthKeyOf(ticket.createdAt) !== filters.month) return false
     if (filters.hideImported && existingTicketNos.has(ticket.key.trim().toUpperCase())) return false
 
     if (query) {

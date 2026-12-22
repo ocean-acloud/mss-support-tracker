@@ -2,6 +2,7 @@
 import { ExternalLink, Pencil, Play, Plus, RotateCcw, Square, Ticket, Trash2 } from 'lucide-vue-next'
 import { nextTick, ref } from 'vue'
 import { REPORT_COLUMNS, type SupportRecord } from '../types/report'
+import { dateOnlyOf, formatMonthLabel, recordCreatedIso } from '../utils/month'
 import { formatElapsedSeconds, formatMinutes, parseTimeInput } from '../utils/time'
 
 const props = defineProps<{
@@ -16,6 +17,8 @@ const props = defineProps<{
   isGloballyLocked: boolean
   jiraSiteUrl?: string
   isSharedMode?: boolean
+  selectedMonth?: string
+  totalRecordCount?: number
 }>()
 
 const emit = defineEmits<{
@@ -28,6 +31,7 @@ const emit = defineEmits<{
   deleteRecord: [record: SupportRecord]
   addRecord: []
   goToJira: []
+  clearMonth: []
 }>()
 
 const inlineEditingId = ref<string | null>(null)
@@ -87,33 +91,52 @@ function resolveTicketLink(record: SupportRecord): string {
 <template>
   <div class="overflow-hidden rounded-lg border border-slate-200 bg-white">
     <div v-if="records.length === 0" class="px-6 py-14 text-center">
-      <p class="text-sm font-medium text-slate-900">No support records in this report yet</p>
-      <p class="mt-1 text-sm text-slate-500">
-        {{
-          isSharedMode
-            ? 'Add a support entry to this shared report. Changes sync automatically.'
-            : 'Add a manual support entry or import tickets from your active Jira session.'
-        }}
-      </p>
-      <div class="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-        <button
-          type="button"
-          class="inline-flex h-9 items-center justify-center gap-1.5 rounded-md bg-indigo-600 px-3.5 text-sm font-medium text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-600 focus:ring-offset-1"
-          @click="emit('addRecord')"
-        >
-          <Plus class="h-4 w-4" aria-hidden="true" />
-          <span>Add Record</span>
-        </button>
-        <button
-          v-if="!isSharedMode"
-          type="button"
-          class="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-600 focus:ring-offset-1"
-          @click="emit('goToJira')"
-        >
-          <Ticket class="h-4 w-4 text-slate-500" aria-hidden="true" />
-          <span>Import from Jira</span>
-        </button>
-      </div>
+      <template v-if="selectedMonth && selectedMonth !== 'ALL' && (totalRecordCount ?? 0) > 0">
+        <p class="text-sm font-medium text-slate-900">
+          No support records for {{ formatMonthLabel(selectedMonth) }}
+        </p>
+        <p class="mt-1 text-sm text-slate-500">
+          Switch the month filter to view records from other months.
+        </p>
+        <div class="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+          <button
+            type="button"
+            class="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-600 focus:ring-offset-1"
+            @click="emit('clearMonth')"
+          >
+            Show all months
+          </button>
+        </div>
+      </template>
+      <template v-else>
+        <p class="text-sm font-medium text-slate-900">No support records in this report yet</p>
+        <p class="mt-1 text-sm text-slate-500">
+          {{
+            isSharedMode
+              ? 'Add a support entry to this shared report. Changes sync automatically.'
+              : 'Add a manual support entry or import tickets from your active Jira session.'
+          }}
+        </p>
+        <div class="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+          <button
+            type="button"
+            class="inline-flex h-9 items-center justify-center gap-1.5 rounded-md bg-indigo-600 px-3.5 text-sm font-medium text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-600 focus:ring-offset-1"
+            @click="emit('addRecord')"
+          >
+            <Plus class="h-4 w-4" aria-hidden="true" />
+            <span>Add Record</span>
+          </button>
+          <button
+            v-if="!isSharedMode"
+            type="button"
+            class="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-600 focus:ring-offset-1"
+            @click="emit('goToJira')"
+          >
+            <Ticket class="h-4 w-4 text-slate-500" aria-hidden="true" />
+            <span>Import from Jira</span>
+          </button>
+        </div>
+      </template>
     </div>
 
     <div v-else class="overflow-x-auto">
@@ -271,6 +294,11 @@ function resolveTicketLink(record: SupportRecord): string {
               <span v-else>{{ record.ticketNo || '—' }}</span>
             </td>
 
+            <!-- 8. Created -->
+            <td class="whitespace-nowrap px-3.5 py-3 text-xs text-slate-600 tabular-nums">
+              {{ dateOnlyOf(recordCreatedIso(record)) || '—' }}
+            </td>
+
             <!-- Timer Control -->
             <td class="whitespace-nowrap px-3.5 py-3">
               <button
@@ -373,7 +401,7 @@ function resolveTicketLink(record: SupportRecord): string {
                 +{{ totalRemainderSeconds }}s
               </span>
             </td>
-            <td colspan="2" class="px-3.5 py-3 text-xs text-slate-500">
+            <td colspan="3" class="px-3.5 py-3 text-xs text-slate-500">
               {{ records.length }} item{{ records.length === 1 ? '' : 's' }}
             </td>
             <td class="sticky right-0 z-10 border-l border-slate-200 bg-slate-50 px-3.5 py-3" />

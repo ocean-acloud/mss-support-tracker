@@ -8,6 +8,7 @@ export const REPORT_COLUMNS = [
   'Engineer',
   'Time Spent (h:mm)',
   'Ticket No',
+  'Created',
 ] as const
 
 export type ReportColumn = (typeof REPORT_COLUMNS)[number]
@@ -33,6 +34,8 @@ export interface SupportRecord {
   remainderSeconds?: number
   ticketNo: string
   ticketUrl?: string
+  /** Jira ticket creation time (ISO). Manual records fall back to createdAt. */
+  ticketCreatedAt?: string
   timerStartedAt: number | null
   createdAt: string
   updatedAt: string
@@ -47,6 +50,7 @@ export interface SupportRecordDraft {
   engineer: string
   minutes: number
   ticketNo: string
+  ticketCreatedAt?: string
 }
 
 export interface ReportDocument {
@@ -114,6 +118,8 @@ export interface JiraTicket {
   application: string
   priority: string
   updatedAt: string
+  /** Jira ticket creation time (ISO). */
+  createdAt?: string
   loggedMinutes?: number
 }
 
@@ -126,6 +132,8 @@ export interface JiraFilterState {
   serviceType: string
   category: string
   search: string
+  /** `YYYY-MM` of ticket creation, or `ALL`. */
+  month: string
   hideImported: boolean
 }
 

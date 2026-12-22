@@ -2,6 +2,7 @@ import * as XLSX from 'xlsx'
 import { REPORT_COLUMNS, type ReportDocument } from '../types/report'
 import { buildReportFileName } from '../utils/fileName'
 import { formatMinutes, sumMinutes } from '../utils/time'
+import { dateOnlyOf, recordCreatedIso, sortNewestFirst } from '../utils/month'
 
 export { buildReportFileName }
 
@@ -46,13 +47,15 @@ function computeAutoFitColumnWidths(sheetData: ReadonlyArray<ReadonlyArray<strin
 
 /**
  * Builds an Excel workbook whose first worksheet preserves the report columns:
- * No. | Service Type | Category | Sub-Category | Task Description | Item / Application | Engineer | Time Spent (h:mm) | Ticket No
+ * No. | Service Type | Category | Sub-Category | Task Description | Item / Application | Engineer | Time Spent (h:mm) | Ticket No | Created
+ * Rows include every month, sorted by ticket creation date (newest month first).
  * Embeds clickable Jira ticket hyperlinks and auto-fits all column widths to content.
  */
 export function buildExcelWorkbook(report: ReportDocument, jiraSiteUrl?: string): XLSX.WorkBook {
   const headerRow: string[] = [...REPORT_COLUMNS]
+  const sortedRecords = sortNewestFirst(report.records)
 
-  const dataRows: Array<Array<string | number>> = report.records.map((record, index) => [
+  const dataRows: Array<Array<string | number>> = sortedRecords.map((record, index) => [
     index + 1,
     record.serviceType || '',
     record.category,
@@ -62,10 +65,11 @@ export function buildExcelWorkbook(report: ReportDocument, jiraSiteUrl?: string)
     record.engineer,
     formatMinutes(record.minutes),
     record.ticketNo,
+    dateOnlyOf(recordCreatedIso(record)),
   ])
 
   const totalMinutes = sumMinutes(report.records)
-  const totalRow: Array<string | number> = ['', '', '', '', '', '', 'Total', formatMinutes(totalMinutes), '']
+  const totalRow: Array<string | number> = ['', '', '', '', '', '', 'Total', formatMinutes(totalMinutes), '', '']
 
   const sheetData = [headerRow, ...dataRows, totalRow]
   const worksheet = XLSX.utils.aoa_to_sheet(sheetData)
@@ -73,7 +77,7 @@ export function buildExcelWorkbook(report: ReportDocument, jiraSiteUrl?: string)
   // Embed clickable Jira hyperlinks on Ticket No cells
   const ticketColIndex = REPORT_COLUMNS.indexOf('Ticket No')
   if (ticketColIndex >= 0) {
-    report.records.forEach((record, idx) => {
+    sortedRecords.forEach((record, idx) => {
       const url = resolveExportTicketUrl(record.ticketNo, record.ticketUrl, jiraSiteUrl)
       if (!url) return
       const cellAddress = XLSX.utils.encode_cell({ r: idx + 1, c: ticketColIndex })

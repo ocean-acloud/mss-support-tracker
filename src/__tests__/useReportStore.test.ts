@@ -562,23 +562,23 @@ describe('useReportStore', () => {
     store.dispose()
   })
 
-  it('builds direct Excel Online ?web=1 URLs from folder URLs and prefers per-report :x: links', async () => {
+  it('builds direct Excel Online ?web=1&action=view URLs from folder URLs and prefers per-report :x: links', async () => {
     expect(
       buildDirectOneDriveSheetUrl(
         'https://acloudasia-my.sharepoint.com/personal/ocean_nguyen_acloud_asia/Documents/MSS-Reports',
-        'MSS-Report_Frontier-Wealth_2026-12.xlsx',
+        'MSS-Report_Frontier-Wealth.xlsx',
       ),
     ).toBe(
-      'https://acloudasia-my.sharepoint.com/personal/ocean_nguyen_acloud_asia/Documents/MSS-Reports/MSS-Report_Frontier-Wealth_2026-12.xlsx?web=1',
+      'https://acloudasia-my.sharepoint.com/personal/ocean_nguyen_acloud_asia/Documents/MSS-Reports/MSS-Report_Frontier-Wealth.xlsx?web=1&action=view',
     )
 
     expect(
       buildDirectOneDriveSheetUrl(
         'https://acloudasia-my.sharepoint.com/:f:/r/personal/ocean_nguyen_acloud_asia/_layouts/15/onedrive.aspx?id=%2Fpersonal%2Focean%5Fnguyen%5Facloud%5Fasia%2FDocuments%2FMSS%2DReports&share=abc',
-        'MSS-Report_Frontier-Wealth_2026-12.xlsx',
+        'MSS-Report_Frontier-Wealth.xlsx',
       ),
     ).toBe(
-      'https://acloudasia-my.sharepoint.com/personal/ocean_nguyen_acloud_asia/Documents/MSS-Reports/MSS-Report_Frontier-Wealth_2026-12.xlsx?web=1',
+      'https://acloudasia-my.sharepoint.com/personal/ocean_nguyen_acloud_asia/Documents/MSS-Reports/MSS-Report_Frontier-Wealth.xlsx?web=1&action=view',
     )
 
     const storage = createMemoryStorage()
@@ -602,9 +602,9 @@ describe('useReportStore', () => {
     // Selecting a company immediately resolves to that report's direct .xlsx web URL
     expect(store.selectClient('Frontier Wealth')).toBe(true)
     expect(store.effectiveSheetViewUrl.value).toContain(
-      '/Documents/MSS-Reports/MSS-Report_Frontier-Wealth_',
+      '/Documents/MSS-Reports/MSS-Report_Frontier-Wealth.xlsx',
     )
-    expect(store.effectiveSheetViewUrl.value).toMatch(/\.xlsx\?web=1$/)
+    expect(store.effectiveSheetViewUrl.value).toMatch(/\.xlsx\?web=1&action=view$/)
 
     // Tokenized :x: link overrides the path-based URL
     const tokenLink = 'https://acloudasia-my.sharepoint.com/:x:/r/personal/ocean_nguyen_acloud_asia/FW.xlsx'

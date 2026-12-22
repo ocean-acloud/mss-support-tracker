@@ -26,8 +26,9 @@ describe('excelExportService', () => {
           ticketNo: 'MSS-1042',
           ticketUrl: 'https://acloud-asia.atlassian.net/browse/MSS-1042',
           timerStartedAt: null,
-          createdAt: '2026-12-18T00:00:00Z',
-          updatedAt: '2026-12-18T00:00:00Z',
+          ticketCreatedAt: '2026-11-15T10:00:00Z',
+          createdAt: '2026-11-15T10:00:00Z',
+          updatedAt: '2026-11-15T10:00:00Z',
         },
         {
           id: 'r2',
@@ -40,14 +41,15 @@ describe('excelExportService', () => {
           minutes: 45,
           ticketNo: 'MSS-1045',
           timerStartedAt: null,
-          createdAt: '2026-12-18T00:00:00Z',
-          updatedAt: '2026-12-18T00:00:00Z',
+          ticketCreatedAt: '2026-12-18T08:00:00Z',
+          createdAt: '2026-12-18T08:00:00Z',
+          updatedAt: '2026-12-18T08:00:00Z',
         },
       ],
     }
 
     const artifact = generateExcelBinary(report, 'MSS-Report', 'https://acloud-asia.atlassian.net')
-    expect(artifact.fileName).toBe('MSS-Report_Acme-Corp_2026-12.xlsx')
+    expect(artifact.fileName).toBe('MSS-Report_Acme-Corp.xlsx')
     expect(artifact.bytes.byteLength).toBeGreaterThan(0)
     expect(artifact.base64.length).toBeGreaterThan(0)
 
@@ -56,19 +58,9 @@ describe('excelExportService', () => {
     const rows = XLSX.utils.sheet_to_json<Array<string | number>>(sheet, { header: 1 })
 
     expect(rows[0]).toEqual([...REPORT_COLUMNS])
+    // Sorted newest month first: December row comes before November row
     expect(rows[1]).toEqual([
       1,
-      'Incident',
-      'M365',
-      'Exchange Online',
-      longTask,
-      'Identity Gateway',
-      'Marcus Chen',
-      '0:45',
-      'MSS-1042',
-    ])
-    expect(rows[2]).toEqual([
-      2,
       'Service requests',
       'M365',
       'Access Provisioning',
@@ -77,18 +69,31 @@ describe('excelExportService', () => {
       'Sofia Alvarez',
       '0:45',
       'MSS-1045',
+      '2026-12-18',
+    ])
+    expect(rows[2]).toEqual([
+      2,
+      'Incident',
+      'M365',
+      'Exchange Online',
+      longTask,
+      'Identity Gateway',
+      'Marcus Chen',
+      '0:45',
+      'MSS-1042',
+      '2026-11-15',
     ])
 
     // Total row rolls 90 minutes into 1:30 under Engineer / Time Spent columns
     expect(rows[3][6]).toBe('Total')
     expect(rows[3][7]).toBe('1:30')
 
-    // Ticket No cells have embedded Jira hyperlinks
+    // Ticket No cells have embedded Jira hyperlinks (following newest-first order)
     const ticketColIndex = REPORT_COLUMNS.indexOf('Ticket No')
     const row1TicketCell = sheet[XLSX.utils.encode_cell({ r: 1, c: ticketColIndex })] as XLSX.CellObject
     const row2TicketCell = sheet[XLSX.utils.encode_cell({ r: 2, c: ticketColIndex })] as XLSX.CellObject
-    expect(row1TicketCell.l?.Target).toBe('https://acloud-asia.atlassian.net/browse/MSS-1042')
-    expect(row2TicketCell.l?.Target).toBe('https://acloud-asia.atlassian.net/browse/MSS-1045')
+    expect(row1TicketCell.l?.Target).toBe('https://acloud-asia.atlassian.net/browse/MSS-1045')
+    expect(row2TicketCell.l?.Target).toBe('https://acloud-asia.atlassian.net/browse/MSS-1042')
 
     // Auto-fit column width expands to accommodate long task description
     const taskColIndex = REPORT_COLUMNS.indexOf('Task Description')

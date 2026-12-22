@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { Tab, TabGroup, TabList, TabPanel, TabPanels } from '@headlessui/vue'
 import { BarChart3, ClipboardList, Ticket } from 'lucide-vue-next'
-import { defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue'
 import AppHeader from './components/AppHeader.vue'
 import JiraSessionBanner from './components/JiraSessionBanner.vue'
+import MonthSelect from './components/MonthSelect.vue'
 import ReportTable from './components/ReportTable.vue'
 import SummaryStrip from './components/SummaryStrip.vue'
 import ToastContainer from './components/ToastContainer.vue'
@@ -21,10 +22,59 @@ const ReportSettingsDialog = defineAsyncComponent(
 const ShareLinkDialog = defineAsyncComponent(() => import('./components/ShareLinkDialog.vue'))
 import { useReportStore } from './stores/useReportStore'
 import type { JiraTicket, OneDriveConfig, SupportRecord, SupportRecordDraft } from './types/report'
+import { ALL_MONTHS, filterByMonth, listMonthKeys, recordMonthKey, sortNewestFirst } from './utils/month'
+import { formatMinutes } from './utils/time'
 
 const store = useReportStore()
 
 const selectedTab = ref(0)
+const selectedMonth = ref<string>(ALL_MONTHS)
+
+watch(
+  () => store.activeReport.value.id,
+  () => {
+    selectedMonth.value = ALL_MONTHS
+  },
+)
+
+const availableReportMonths = computed<string[]>(() =>
+  listMonthKeys(store.records.value.map(recordMonthKey)),
+)
+
+const displayedRecords = computed<SupportRecord[]>(() =>
+  sortNewestFirst(filterByMonth(store.records.value, selectedMonth.value)),
+)
+
+const displayedTotalSeconds = computed<number>(() => {
+  let total = 0
+  for (const r of displayedRecords.value) {
+    const baseMinutes = Number.isFinite(r.minutes) ? Math.max(0, Math.round(r.minutes)) : 0
+    const remainder = Number.isFinite(r.remainderSeconds)
+      ? Math.max(0, Math.floor(r.remainderSeconds!))
+      : 0
+    const running =
+      r.timerStartedAt !== null
+        ? Math.max(0, Math.floor((store.nowMs.value - r.timerStartedAt) / 1000))
+        : 0
+    total += baseMinutes * 60 + remainder + running
+  }
+  return total
+})
+
+const displayedTotalTimeFormatted = computed<string>(() =>
+  formatMinutes(Math.floor(displayedTotalSeconds.value / 60)),
+)
+
+const displayedTotalRemainderSeconds = computed<number>(() => displayedTotalSeconds.value % 60)
+
+const displayedUniqueTicketCount = computed<number>(() => {
+  const set = new Set<string>()
+  for (const r of displayedRecords.value) {
+    const normalized = r.ticketNo.trim().toUpperCase()
+    if (normalized) set.add(normalized)
+  }
+  return set.size
+})
 const isRecordDialogOpen = ref(false)
 const editingRecord = ref<SupportRecord | null>(null)
 const isOneDriveDialogOpen = ref(false)
@@ -259,7 +309,7 @@ function handleOpenSharedSheet() {
       :inert="store.isGloballyLocked.value"
       :aria-busy="store.isGloballyLocked.value"
       :class="[
-        'mx-auto max-w-7xl space-y-5 px-4 py-6 transition-opacity duration-150 sm:px-6 lg:px-8',
+        'w-full space-y-5 px-4 py-6 transition-opacity duration-150 sm:px-6 lg:px-8',
         store.isGloballyLocked.value ? 'pointer-events-none select-none opacity-50' : '',
       ]"
     >
@@ -333,23 +383,27 @@ function handleOpenSharedSheet() {
       </div>
 
       <template v-else>
-        <div class="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between">
-        <div>
-          <h2 class="text-lg font-semibold text-slate-900">
-            {{ store.activeReport.value.title }}
-          </h2>
-          <p class="text-xs text-slate-500">
-            Client: <span class="font-medium text-slate-700">{{ store.activeReport.value.clientName || 'Not set' }}</span>
-            &middot; Period: <span class="font-medium text-slate-700">{{ store.activeReport.value.reportPeriod }}</span>
-          </p>
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 class="text-lg font-semibold text-slate-900">
+              {{ store.activeReport.value.title }}
+            </h2>
+            <p class="text-xs text-slate-500">
+              Client: <span class="font-medium text-slate-700">{{ store.activeReport.value.clientName || 'Not set' }}</span>
+            </p>
+          </div>
+          <MonthSelect
+            v-model="selectedMonth"
+            :months="availableReportMonths"
+            :disabled="store.isGloballyLocked.value"
+          />
         </div>
-      </div>
 
       <SummaryStrip
-        :total-time-formatted="store.liveTotalTimeFormatted.value"
-        :total-remainder-seconds="store.liveTotalRemainderSeconds.value"
-        :record-count="store.records.value.length"
-        :unique-ticket-count="store.uniqueTicketCount.value"
+        :total-time-formatted="displayedTotalTimeFormatted"
+        :total-remainder-seconds="displayedTotalRemainderSeconds"
+        :record-count="displayedRecords.length"
+        :unique-ticket-count="displayedUniqueTicketCount"
         :active-timer-record="store.activeTimerRecord.value"
         :now-ms="store.nowMs.value"
       />
@@ -357,9 +411,9 @@ function handleOpenSharedSheet() {
       <!-- Strictly limited Shared Mode: only Report & Time Log (no Jira Tickets or Analytics) -->
       <ReportTable
         v-if="store.isSharedMode.value"
-        :records="store.records.value"
-        :total-time-formatted="store.liveTotalTimeFormatted.value"
-        :total-remainder-seconds="store.liveTotalRemainderSeconds.value"
+        :records="displayedRecords"
+        :total-time-formatted="displayedTotalTimeFormatted"
+        :total-remainder-seconds="displayedTotalRemainderSeconds"
         :now-ms="store.nowMs.value"
         :can-edit-record="store.canEditRecord"
         :can-delete-record="store.canDeleteRecord"
@@ -367,6 +421,8 @@ function handleOpenSharedSheet() {
         :editing-record-id="store.locks.editingRecordId"
         :is-globally-locked="store.isGloballyLocked.value"
         :is-shared-mode="true"
+        :selected-month="selectedMonth"
+        :total-record-count="store.records.value.length"
         @start-timer="store.startTimer"
         @stop-timer="store.stopTimer"
         @reset-time="store.resetRecordTime"
@@ -375,6 +431,7 @@ function handleOpenSharedSheet() {
         @edit-record="openEditRecord"
         @delete-record="requestDeleteRecord"
         @add-record="openAddRecord"
+        @clear-month="selectedMonth = ALL_MONTHS"
       />
 
       <TabGroup v-else :selected-index="selectedTab" @change="(idx: number) => (selectedTab = idx)">
@@ -439,9 +496,9 @@ function handleOpenSharedSheet() {
         <TabPanels class="mt-4">
           <TabPanel class="focus:outline-none">
             <ReportTable
-              :records="store.records.value"
-              :total-time-formatted="store.liveTotalTimeFormatted.value"
-              :total-remainder-seconds="store.liveTotalRemainderSeconds.value"
+              :records="displayedRecords"
+              :total-time-formatted="displayedTotalTimeFormatted"
+              :total-remainder-seconds="displayedTotalRemainderSeconds"
               :now-ms="store.nowMs.value"
               :can-edit-record="store.canEditRecord"
               :can-delete-record="store.canDeleteRecord"
@@ -450,6 +507,8 @@ function handleOpenSharedSheet() {
               :is-globally-locked="store.isGloballyLocked.value"
               :jira-site-url="store.jiraSession.value.siteUrl"
               :is-shared-mode="store.isSharedMode.value"
+              :selected-month="selectedMonth"
+              :total-record-count="store.records.value.length"
               @start-timer="store.startTimer"
               @stop-timer="store.stopTimer"
               @reset-time="store.resetRecordTime"
@@ -459,6 +518,7 @@ function handleOpenSharedSheet() {
               @delete-record="requestDeleteRecord"
               @add-record="openAddRecord"
               @go-to-jira="selectedTab = 1"
+              @clear-month="selectedMonth = ALL_MONTHS"
             />
           </TabPanel>
 
@@ -487,7 +547,11 @@ function handleOpenSharedSheet() {
           </TabPanel>
 
           <TabPanel class="focus:outline-none">
-            <AnalyticsPanel :records="store.records.value" />
+            <AnalyticsPanel
+              :records="store.records.value"
+              :selected-month="selectedMonth"
+              @update:selected-month="(m) => (selectedMonth = m)"
+            />
           </TabPanel>
         </TabPanels>
       </TabGroup>
