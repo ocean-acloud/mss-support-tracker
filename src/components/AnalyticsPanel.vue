@@ -153,7 +153,7 @@ const categoryChartData = computed<ChartData<'doughnut'>>(() => ({
     {
       data: byCategory.value.map((d) => d.minutes),
       backgroundColor: byCategory.value.map((_, i) => PALETTE[i % PALETTE.length]),
-      borderColor: isDark.value ? '#1e293b' : '#ffffff',
+      borderColor: isDark.value ? '#131b2b' : '#ffffff',
       borderWidth: 2,
     },
   ],
