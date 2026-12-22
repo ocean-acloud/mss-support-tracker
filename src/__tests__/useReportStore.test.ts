@@ -612,4 +612,34 @@ describe('useReportStore', () => {
     expect(store.effectiveSheetViewUrl.value).toBe(tokenLink)
     store.dispose()
   })
+
+  it('restores active report sheet in OneDrive non-blockingly on refresh via ensureOwnerServerSheet', async () => {
+    const storage = createMemoryStorage()
+    const ensureOwnerServerSheet = vi.fn(async () => ({ ok: true, synced: true }))
+    const store = createReportStore({
+      storage,
+      shareClient: {
+        async listMyServerReports() {
+          return {
+            webhookConfigured: true,
+            items: [],
+          }
+        },
+        ensureOwnerServerSheet,
+      },
+    })
+
+    expect(store.selectClient('Frontier Wealth')).toBe(true)
+    await store.syncMyReportsFromServer()
+    await new Promise((r) => setTimeout(r, 15))
+
+    expect(ensureOwnerServerSheet).toHaveBeenCalledTimes(1)
+    expect(ensureOwnerServerSheet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        report: expect.objectContaining({ clientName: 'Frontier Wealth' }),
+      }),
+    )
+    expect(store.isGloballyLocked.value).toBe(false)
+    store.dispose()
+  })
 })

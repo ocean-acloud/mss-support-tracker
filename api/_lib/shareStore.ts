@@ -135,6 +135,26 @@ async function upstashCommand(args: Array<string | number>): Promise<unknown> {
   return data.result ?? null
 }
 
+async function upstashPipeline(commands: Array<Array<string | number>>): Promise<unknown[]> {
+  if (commands.length === 0) return []
+  const cfg = getUpstashConfig()
+  if (!cfg) throw new Error('Upstash Redis not configured.')
+  const res = await fetch(`${cfg.url}/pipeline`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(commands),
+  })
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw new Error(`Redis pipeline error HTTP ${res.status}: ${text.slice(0, 120)}`)
+  }
+  const data = (await res.json()) as Array<{ result?: unknown }>
+  return Array.isArray(data) ? data.map((entry) => entry?.result ?? null) : []
+}
+
 async function readLocalStore(): Promise<LocalStoreFile> {
   try {
     const raw = await fs.readFile(LOCAL_STORE_PATH, 'utf8')
@@ -525,16 +545,18 @@ export async function getShareRecordByToken(token: string): Promise<ShareRecord 
 export async function saveShareRecord(record: ShareRecord, previousToken?: string): Promise<void> {
   const sanitized = sanitizeShareRecordUrls(record)
   if (getUpstashConfig()) {
+    const cmds: Array<Array<string | number>> = []
     if (previousToken && previousToken !== sanitized.token) {
-      await upstashCommand(['DEL', `mss:token:${previousToken}`])
+      cmds.push(['DEL', `mss:token:${previousToken}`])
     }
-    await upstashCommand(['SET', `mss:report:${sanitized.reportId}`, JSON.stringify(sanitized)])
-    await upstashCommand(['SADD', 'mss:all_reports', sanitized.reportId])
+    cmds.push(['SET', `mss:report:${sanitized.reportId}`, JSON.stringify(sanitized)])
+    cmds.push(['SADD', 'mss:all_reports', sanitized.reportId])
     if (!sanitized.revoked && sanitized.token) {
-      await upstashCommand(['SET', `mss:token:${sanitized.token}`, sanitized.reportId])
+      cmds.push(['SET', `mss:token:${sanitized.token}`, sanitized.reportId])
     } else if (sanitized.token) {
-      await upstashCommand(['DEL', `mss:token:${sanitized.token}`])
+      cmds.push(['DEL', `mss:token:${sanitized.token}`])
     }
+    await upstashPipeline(cmds)
     return
   }
 
@@ -558,12 +580,14 @@ export async function registerReportForCreator(
 ): Promise<void> {
   if (!reportId) return
   if (getUpstashConfig()) {
+    const cmds: Array<Array<string | number>> = []
     if (creatorHash) {
-      await upstashCommand(['SADD', `mss:owner:${creatorHash}`, reportId])
+      cmds.push(['SADD', `mss:owner:${creatorHash}`, reportId])
     }
     if (jiraOwnerHash) {
-      await upstashCommand(['SADD', `mss:jiraowner:${jiraOwnerHash}`, reportId])
+      cmds.push(['SADD', `mss:jiraowner:${jiraOwnerHash}`, reportId])
     }
+    await upstashPipeline(cmds)
     return
   }
 
@@ -591,12 +615,14 @@ export async function unregisterReportForCreator(
 ): Promise<void> {
   if (!reportId) return
   if (getUpstashConfig()) {
+    const cmds: Array<Array<string | number>> = []
     if (creatorHash) {
-      await upstashCommand(['SREM', `mss:owner:${creatorHash}`, reportId])
+      cmds.push(['SREM', `mss:owner:${creatorHash}`, reportId])
     }
     if (jiraOwnerHash) {
-      await upstashCommand(['SREM', `mss:jiraowner:${jiraOwnerHash}`, reportId])
+      cmds.push(['SREM', `mss:jiraowner:${jiraOwnerHash}`, reportId])
     }
+    await upstashPipeline(cmds)
     return
   }
 
@@ -622,42 +648,63 @@ export async function listReportsForCreator(
 ): Promise<ShareRecord[]> {
   const reportIds = new Set<string>()
   if (getUpstashConfig()) {
-    const byCreator = await upstashCommand(['SMEMBERS', `mss:owner:${identity.creatorHash}`])
-    if (Array.isArray(byCreator)) {
-      for (const id of byCreator) {
-        if (typeof id === 'string' && id) reportIds.add(id)
-      }
-    }
+    const memberCmds: Array<Array<string | number>> = [
+      ['SMEMBERS', `mss:owner:${identity.creatorHash}`],
+    ]
     if (identity.jiraOwnerHash) {
-      const byJira = await upstashCommand(['SMEMBERS', `mss:jiraowner:${identity.jiraOwnerHash}`])
-      if (Array.isArray(byJira)) {
-        for (const id of byJira) {
+      memberCmds.push(['SMEMBERS', `mss:jiraowner:${identity.jiraOwnerHash}`])
+    }
+    const memberResults = await upstashPipeline(memberCmds)
+    for (const list of memberResults) {
+      if (Array.isArray(list)) {
+        for (const id of list) {
           if (typeof id === 'string' && id) reportIds.add(id)
         }
       }
     }
-  } else {
-    const local = await readLocalStore()
-    const index = local.ownerReports ?? {}
-    for (const id of index[`c:${identity.creatorHash}`] ?? []) {
+
+    const ids = Array.from(reportIds)
+    if (ids.length === 0) return []
+    const keys = ids.map((id) => `mss:report:${id}`)
+    const rawItems = await upstashCommand(['MGET', ...keys])
+    const results: ShareRecord[] = []
+    if (Array.isArray(rawItems)) {
+      for (const raw of rawItems) {
+        if (typeof raw !== 'string' || !raw) continue
+        try {
+          const rec = sanitizeShareRecordUrls(JSON.parse(raw) as ShareRecord)
+          if (isCreatorOfRecord(rec, identity)) {
+            results.push(rec)
+          }
+        } catch {
+          // Ignore malformed entry
+        }
+      }
+    }
+    results.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
+    return results
+  }
+
+  const local = await readLocalStore()
+  const index = local.ownerReports ?? {}
+  for (const id of index[`c:${identity.creatorHash}`] ?? []) {
+    if (id) reportIds.add(id)
+  }
+  if (identity.jiraOwnerHash) {
+    for (const id of index[`j:${identity.jiraOwnerHash}`] ?? []) {
       if (id) reportIds.add(id)
     }
-    if (identity.jiraOwnerHash) {
-      for (const id of index[`j:${identity.jiraOwnerHash}`] ?? []) {
-        if (id) reportIds.add(id)
-      }
-    }
-    // Include legacy unowned records in local dev so existing reports stay discoverable
-    for (const rec of Object.values(local.reports)) {
-      if (!rec.creatorHash && !rec.jiraOwnerHash) {
-        reportIds.add(rec.reportId)
-      }
+  }
+  // Include legacy unowned records in local dev so existing reports stay discoverable
+  for (const rec of Object.values(local.reports)) {
+    if (!rec.creatorHash && !rec.jiraOwnerHash) {
+      reportIds.add(rec.reportId)
     }
   }
 
   const results: ShareRecord[] = []
   for (const id of reportIds) {
-    const rec = await getShareRecordByReportId(id)
+    const rec = local.reports[id] ? sanitizeShareRecordUrls(local.reports[id]) : null
     if (rec && isCreatorOfRecord(rec, identity)) {
       results.push(rec)
     }
@@ -670,12 +717,19 @@ export async function deleteShareRecord(reportId: string): Promise<void> {
   const existing = await getShareRecordByReportId(reportId)
   if (!existing) return
   if (getUpstashConfig()) {
+    const cmds: Array<Array<string | number>> = []
     if (existing.token) {
-      await upstashCommand(['DEL', `mss:token:${existing.token}`])
+      cmds.push(['DEL', `mss:token:${existing.token}`])
     }
-    await upstashCommand(['DEL', `mss:report:${reportId}`])
-    await upstashCommand(['SREM', 'mss:all_reports', reportId])
-    await unregisterReportForCreator(reportId, existing.creatorHash, existing.jiraOwnerHash)
+    cmds.push(['DEL', `mss:report:${reportId}`])
+    cmds.push(['SREM', 'mss:all_reports', reportId])
+    if (existing.creatorHash) {
+      cmds.push(['SREM', `mss:owner:${existing.creatorHash}`, reportId])
+    }
+    if (existing.jiraOwnerHash) {
+      cmds.push(['SREM', `mss:jiraowner:${existing.jiraOwnerHash}`, reportId])
+    }
+    await upstashPipeline(cmds)
     return
   }
 
@@ -1069,21 +1123,41 @@ export async function triggerHiddenTeamsWebhook(params: {
     },
   }
 
-  const res = await fetch(webhook.url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  })
-
-  if (!res.ok) {
-    const text = await res.text().catch(() => '')
-    throw new Error(`Hidden Teams webhook returned HTTP ${res.status}${text ? `: ${text.slice(0, 120)}` : ''}`)
+  const bodyStr = JSON.stringify(payload)
+  let lastError: Error | null = null
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(webhook.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: bodyStr,
+      })
+      if (res.ok) {
+        return {
+          synced: true,
+          message: `Auto-synced ${params.fileName} to OneDrive (${webhook.folderPath}).`,
+        }
+      }
+      const text = await res.text().catch(() => '')
+      lastError = new Error(
+        `Hidden Teams webhook returned HTTP ${res.status}${text ? `: ${text.slice(0, 120)}` : ''}`,
+      )
+      if (attempt === 0 && (res.status === 429 || res.status >= 500)) {
+        await new Promise((r) => setTimeout(r, 350))
+        continue
+      }
+      throw lastError
+    } catch (err) {
+      lastError =
+        err instanceof Error ? err : new Error('Hidden Teams webhook request failed.')
+      if (attempt === 0 && !(lastError.message.includes('HTTP 4') && !lastError.message.includes('HTTP 429'))) {
+        await new Promise((r) => setTimeout(r, 350))
+        continue
+      }
+      throw lastError
+    }
   }
-
-  return {
-    synced: true,
-    message: `Auto-synced ${params.fileName} to OneDrive (${webhook.folderPath}).`,
-  }
+  throw lastError ?? new Error('Hidden Teams webhook request failed.')
 }
 
 export async function triggerHiddenTeamsWebhookDelete(params: {

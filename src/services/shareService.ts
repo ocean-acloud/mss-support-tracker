@@ -153,6 +153,53 @@ export async function listMyServerReports(
   }
 }
 
+export async function ensureOwnerServerSheet(
+  params: {
+    report: ReportDocument
+    fileName?: string
+    creatorKey?: string
+    jiraIdentity?: string
+  },
+  fetchFn: typeof fetch = globalThis.fetch,
+): Promise<{ creatorKey?: string; ok: boolean; synced: boolean }> {
+  const res = await fetchFn('/api/share/manage', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: ownerHeaders(params.creatorKey),
+    body: JSON.stringify({
+      action: 'ensureSheet',
+      reportId: params.report.id,
+      report: params.report,
+      fileName: params.fileName,
+      jiraIdentity: params.jiraIdentity,
+      clientOrigin: getClientOrigin(),
+    }),
+  })
+  if (!res.ok) {
+    const info = await parseErrorBody(res, `Failed to ensure OneDrive sheet (HTTP ${res.status}).`)
+    throw new Error(info.error)
+  }
+  return (await res.json()) as { creatorKey?: string; ok: boolean; synced: boolean }
+}
+
+export async function ensureSharedServerSheet(
+  token: string,
+  ownerKey?: string,
+  fetchFn: typeof fetch = globalThis.fetch,
+): Promise<{ ok: boolean; synced: boolean; version?: number }> {
+  const res = await fetchFn(`/api/share?token=${encodeURIComponent(token)}`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: ownerHeaders(ownerKey),
+    body: JSON.stringify({ action: 'ensureSheet' }),
+  })
+  if (!res.ok) {
+    const info = await parseErrorBody(res, `Failed to ensure shared sheet (HTTP ${res.status}).`)
+    throw new Error(info.error)
+  }
+  return (await res.json()) as { ok: boolean; synced: boolean; version?: number }
+}
+
 export async function saveOwnerServerReport(
   params: {
     report: ReportDocument

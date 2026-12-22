@@ -42,7 +42,7 @@ Fill in `.env.local` as needed:
 
 ## Power Automate Flow Setup (Standard / Non-Premium)
 
-### 1. Main Teams Webhook Flow (Create/Update `.xlsx`, Auto-Link Sheet, Delete File)
+You only need **one single flow** (works identically on both `localhost` and Vercel — no second delete flow or callback URL needed):
 
 1. In [Power Automate](https://make.powerautomate.com), create an **Instant cloud flow**.
 2. Add trigger **Microsoft Teams -> When a Teams webhook request is received** and set **Who can trigger the flow?** to **Anyone**.
@@ -50,36 +50,18 @@ Fill in `.env.local` as needed:
    - Left (`fx`): `triggerBody()?['action']`
    - Condition: `is equal to`
    - Right: `delete`
-4. **If yes (True)** — deletes the `.xlsx` in OneDrive when you delete a report in the app:
+4. **If yes (True)** — deletes the `.xlsx` in OneDrive when you delete a report in the app (or cleans up the old filename on rename):
    - **OneDrive for Business -> Get file metadata using path** with File Path (`fx`): `concat(triggerBody()?['folderPath'], '/', triggerBody()?['fileName'])`
    - **OneDrive for Business -> Delete file** using **Id** from *Get file metadata using path*.
-5. **If no (False)** — creates/updates the `.xlsx` and sends its direct View-Only link back to the app:
+5. **If no (False)** — creates or overwrites the `.xlsx` file in OneDrive:
    - **OneDrive for Business -> Create file**:
      - **Folder Path:** `triggerBody()?['folderPath']`
      - **File Name:** `triggerBody()?['fileName']`
      - **File Content:** `base64ToBinary(triggerBody()?['contentBase64'])`
-   - **OneDrive for Business -> Create share link** (keep action name `Create share link`):
-     - **File:** **Id** from *Create file*
-     - **Link type:** `View`
-     - **Link scope:** `Organization` (or `Anonymous` for external viewers)
-   - **OneDrive for Business -> Upload file from URL** (free callback instead of Premium HTTP):
-     - **Source URL (`fx`):** `concat(triggerBody()?['callbackUrl'], '&webUrl=', encodeUriComponent(outputs('Create_share_link')?['body/WebUrl']))`
-     - **Destination File Path:** `/MSS-Reports/.mss-sync.json`
-     - **Overwrite:** `Yes`
 6. Save the flow, copy the generated **HTTP URL**, and set it as `TEAMS_WEBHOOK_URL` in `.env.local` / Vercel Environment Variables.
 7. (Optional) Export the flow (**My flows -> ... -> Export -> Package (.zip)**) and attach it to your GitHub Release alongside the extension archive.
 
-### 2. Optional File-Deleted Flow (Auto-Remove Report When `.xlsx` Is Deleted in OneDrive)
-
-1. Create an **Automated cloud flow** with trigger **SharePoint -> When a file is deleted**:
-   - **Site Address** (custom value): `https://<tenant>-my.sharepoint.com/personal/<user>`
-   - **Library Name** (custom value): `Documents`
-   - **Folder:** `/MSS-Reports`
-2. Add **OneDrive for Business -> Upload file from URL**:
-   - **Source URL (`fx`):** `concat('https://<your-vercel-app>/api/share/onedrive-callback?event=fileDeleted&sig=<sig>&fileName=', encodeUriComponent(triggerOutputs()?['body/{FilenameWithExtension}']))` (replace `<sig>` with the `deleteCallbackUrl` signature returned by `/api/share/manage`)
-   - **Destination File Path:** `/MSS-Reports/.mss-sync.json`
-   - **Overwrite:** `Yes`
-3. Save the flow. Note: Power Automate callbacks require a public HTTPS URL (such as your deployed Vercel domain).
+> Note: Set `ONEDRIVE_VIEW_URL` to your OneDrive `/MSS-Reports` base folder URL so **View Sheet** opens each report's exact `.xlsx` file directly (`?web=1`). If a sheet is ever deleted in OneDrive, refreshing the app (`F5`), switching to the report, editing a record, or clicking **Export -> Push to OneDrive** automatically recreates it from the app's saved data.
 
 ## Deploy on Vercel
 

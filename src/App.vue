@@ -3,18 +3,22 @@ import { Tab, TabGroup, TabList, TabPanel, TabPanels } from '@headlessui/vue'
 import { BarChart3, ClipboardList, Ticket } from 'lucide-vue-next'
 import { defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue'
 import AppHeader from './components/AppHeader.vue'
-import ConfirmDialog from './components/ConfirmDialog.vue'
 import JiraSessionBanner from './components/JiraSessionBanner.vue'
-import OneDriveSettingsDialog from './components/OneDriveSettingsDialog.vue'
-import RecordFormDialog from './components/RecordFormDialog.vue'
-import ReportSettingsDialog from './components/ReportSettingsDialog.vue'
 import ReportTable from './components/ReportTable.vue'
-import ShareLinkDialog from './components/ShareLinkDialog.vue'
 import SummaryStrip from './components/SummaryStrip.vue'
 import ToastContainer from './components/ToastContainer.vue'
 
 const AnalyticsPanel = defineAsyncComponent(() => import('./components/AnalyticsPanel.vue'))
+const ConfirmDialog = defineAsyncComponent(() => import('./components/ConfirmDialog.vue'))
 const JiraImportPanel = defineAsyncComponent(() => import('./components/JiraImportPanel.vue'))
+const OneDriveSettingsDialog = defineAsyncComponent(
+  () => import('./components/OneDriveSettingsDialog.vue'),
+)
+const RecordFormDialog = defineAsyncComponent(() => import('./components/RecordFormDialog.vue'))
+const ReportSettingsDialog = defineAsyncComponent(
+  () => import('./components/ReportSettingsDialog.vue'),
+)
+const ShareLinkDialog = defineAsyncComponent(() => import('./components/ShareLinkDialog.vue'))
 import { useReportStore } from './stores/useReportStore'
 import type { JiraTicket, OneDriveConfig, SupportRecord, SupportRecordDraft } from './types/report'
 
@@ -38,7 +42,6 @@ async function submitSharedPasscode() {
 }
 
 let livePollHandle: ReturnType<typeof setInterval> | null = null
-let ownerSyncPollHandle: ReturnType<typeof setInterval> | null = null
 let focusOutTimer: ReturnType<typeof setTimeout> | null = null
 
 watch(
@@ -55,9 +58,13 @@ watch(
 function handleWindowFocusOrVisible() {
   if (typeof document === 'undefined' || document.visibilityState === 'visible') {
     void store.pollSharedReportIfIdle()
-    if (!store.isSharedMode.value) {
-      void store.syncMyReportsFromServer()
-    }
+  }
+}
+
+function handleWindowOnline() {
+  void store.pollSharedReportIfIdle()
+  if (!store.isSharedMode.value) {
+    void store.syncMyReportsFromServer()
   }
 }
 
@@ -74,7 +81,6 @@ onMounted(() => {
     void store.loadSharedReport()
   } else {
     void store.syncMyReportsFromServer()
-    void store.fetchShareStatus()
     void store.checkJiraSession()
   }
 
@@ -83,13 +89,8 @@ onMounted(() => {
       void store.pollSharedReportIfIdle()
     }
   }, 3_000)
-  ownerSyncPollHandle = setInterval(() => {
-    if (!store.isSharedMode.value && document.visibilityState === 'visible') {
-      void store.syncMyReportsFromServer()
-    }
-  }, 5_000)
   window.addEventListener('focus', handleWindowFocusOrVisible)
-  window.addEventListener('online', handleWindowFocusOrVisible)
+  window.addEventListener('online', handleWindowOnline)
   window.addEventListener('hashchange', store.syncLocationHash)
   document.addEventListener('visibilitychange', handleWindowFocusOrVisible)
   document.addEventListener('focusout', handleDocumentFocusOut)
@@ -100,16 +101,12 @@ onUnmounted(() => {
     clearInterval(livePollHandle)
     livePollHandle = null
   }
-  if (ownerSyncPollHandle !== null) {
-    clearInterval(ownerSyncPollHandle)
-    ownerSyncPollHandle = null
-  }
   if (focusOutTimer !== null) {
     clearTimeout(focusOutTimer)
     focusOutTimer = null
   }
   window.removeEventListener('focus', handleWindowFocusOrVisible)
-  window.removeEventListener('online', handleWindowFocusOrVisible)
+  window.removeEventListener('online', handleWindowOnline)
   window.removeEventListener('hashchange', store.syncLocationHash)
   document.removeEventListener('visibilitychange', handleWindowFocusOrVisible)
   document.removeEventListener('focusout', handleDocumentFocusOut)

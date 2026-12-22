@@ -251,27 +251,42 @@ describe('shareStore security primitives', () => {
     process.env.UPSTASH_REDIS_REST_URL = 'https://mock-redis.local'
     process.env.UPSTASH_REDIS_REST_TOKEN = 'mock-token'
     globalThis.fetch = vi.fn(async (_url, init) => {
-      const args = JSON.parse(String(init?.body ?? '[]')) as string[]
-      const [cmd, key, val] = args
-      let result: unknown = null
-      if (cmd === 'GET') result = kv.get(key) ?? null
-      if (cmd === 'SET') {
-        kv.set(key, val)
-        result = 'OK'
+      const target = String(_url)
+      const execCmd = (args: string[]): unknown => {
+        const [cmd, key, val] = args
+        if (cmd === 'GET') return kv.get(key) ?? null
+        if (cmd === 'MGET') return args.slice(1).map((k) => kv.get(k) ?? null)
+        if (cmd === 'SET') {
+          kv.set(key, val)
+          return 'OK'
+        }
+        if (cmd === 'DEL') {
+          kv.delete(key)
+          return 1
+        }
+        if (cmd === 'SADD') {
+          const s = sets.get(key) ?? new Set<string>()
+          s.add(val)
+          sets.set(key, s)
+          return 1
+        }
+        if (cmd === 'SREM') {
+          sets.get(key)?.delete(val)
+          return 1
+        }
+        if (cmd === 'SMEMBERS') {
+          return Array.from(sets.get(key) ?? [])
+        }
+        return null
       }
-      if (cmd === 'DEL') {
-        kv.delete(key)
-        result = 1
+      const parsedBody = JSON.parse(String(init?.body ?? '[]')) as unknown
+      if (target.endsWith('/pipeline') && Array.isArray(parsedBody)) {
+        return new Response(
+          JSON.stringify(parsedBody.map((c) => ({ result: execCmd(c as string[]) }))),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
       }
-      if (cmd === 'SADD') {
-        const s = sets.get(key) ?? new Set<string>()
-        s.add(val)
-        sets.set(key, s)
-        result = 1
-      }
-      if (cmd === 'SMEMBERS') {
-        result = Array.from(sets.get(key) ?? [])
-      }
+      const result = execCmd(parsedBody as string[])
       return new Response(JSON.stringify({ result }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
@@ -408,31 +423,41 @@ describe('shareStore security primitives', () => {
         webhookCalls.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
         return new Response('accepted', { status: 202 })
       }
-      const args = JSON.parse(String(init?.body ?? '[]')) as string[]
-      const [cmd, key, val] = args
-      let result: unknown = null
-      if (cmd === 'GET') result = kv.get(key) ?? null
-      if (cmd === 'SET') {
-        kv.set(key, val)
-        result = 'OK'
+      const execCmd = (args: string[]): unknown => {
+        const [cmd, key, val] = args
+        if (cmd === 'GET') return kv.get(key) ?? null
+        if (cmd === 'MGET') return args.slice(1).map((k) => kv.get(k) ?? null)
+        if (cmd === 'SET') {
+          kv.set(key, val)
+          return 'OK'
+        }
+        if (cmd === 'DEL') {
+          kv.delete(key)
+          return 1
+        }
+        if (cmd === 'SADD') {
+          const s = sets.get(key) ?? new Set<string>()
+          s.add(val)
+          sets.set(key, s)
+          return 1
+        }
+        if (cmd === 'SREM') {
+          sets.get(key)?.delete(val)
+          return 1
+        }
+        if (cmd === 'SMEMBERS') {
+          return Array.from(sets.get(key) ?? [])
+        }
+        return null
       }
-      if (cmd === 'DEL') {
-        kv.delete(key)
-        result = 1
+      const parsedBody = JSON.parse(String(init?.body ?? '[]')) as unknown
+      if (target.endsWith('/pipeline') && Array.isArray(parsedBody)) {
+        return new Response(
+          JSON.stringify(parsedBody.map((c) => ({ result: execCmd(c as string[]) }))),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
       }
-      if (cmd === 'SADD') {
-        const s = sets.get(key) ?? new Set<string>()
-        s.add(val)
-        sets.set(key, s)
-        result = 1
-      }
-      if (cmd === 'SREM') {
-        sets.get(key)?.delete(val)
-        result = 1
-      }
-      if (cmd === 'SMEMBERS') {
-        result = Array.from(sets.get(key) ?? [])
-      }
+      const result = execCmd(parsedBody as string[])
       return new Response(JSON.stringify({ result }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
@@ -568,6 +593,70 @@ describe('shareStore security primitives', () => {
         body: { action: 'listMyReports' },
       })
       expect(listed.data.deletedReportIds).toContain('rep-cb-1')
+
+      // ensureSheet on both manage and share endpoints restores .xlsx, and renaming cleans up old file
+      const report3 = { ...report, id: 'rep-cb-3', clientName: 'Alpha Co' }
+      const c3 = await invokeHandler(shareManageHandler, {
+        method: 'POST',
+        url: '/api/share/manage',
+        headers: { 'x-creator-key': creatorKey },
+        body: { action: 'create', reportId: report3.id, report: report3 },
+      })
+      const token3 = String(c3.data.token)
+      webhookCalls.length = 0
+
+      const ensureOwner = await invokeHandler(shareManageHandler, {
+        method: 'POST',
+        url: '/api/share/manage',
+        headers: { 'x-creator-key': creatorKey },
+        body: { action: 'ensureSheet', reportId: report3.id, report: report3 },
+      })
+      expect(ensureOwner.statusCode).toBe(200)
+      expect(ensureOwner.data.synced).toBe(true)
+      expect(
+        webhookCalls.some(
+          (c) => c.action === 'upsert' && c.fileName === 'MSS-Report_Alpha-Co_2026-12.xlsx',
+        ),
+      ).toBe(true)
+
+      webhookCalls.length = 0
+      const ensureShared = await invokeHandler(shareIndexHandler, {
+        method: 'POST',
+        url: `/api/share?token=${encodeURIComponent(token3)}`,
+        body: { action: 'ensureSheet' },
+      })
+      expect(ensureShared.statusCode).toBe(200)
+      expect(ensureShared.data.synced).toBe(true)
+      expect(
+        webhookCalls.some(
+          (c) => c.action === 'upsert' && c.fileName === 'MSS-Report_Alpha-Co_2026-12.xlsx',
+        ),
+      ).toBe(true)
+
+      // Renaming clientName uploads new filename and deletes old filename in OneDrive
+      webhookCalls.length = 0
+      const renamed = await invokeHandler(shareManageHandler, {
+        method: 'POST',
+        url: '/api/share/manage',
+        headers: { 'x-creator-key': creatorKey },
+        body: {
+          action: 'saveReport',
+          reportId: report3.id,
+          report: { ...report3, clientName: 'Beta Co' },
+        },
+      })
+      expect(renamed.statusCode).toBe(200)
+      await new Promise((r) => setTimeout(r, 20))
+      expect(
+        webhookCalls.some(
+          (c) => c.action === 'upsert' && c.fileName === 'MSS-Report_Beta-Co_2026-12.xlsx',
+        ),
+      ).toBe(true)
+      expect(
+        webhookCalls.some(
+          (c) => c.action === 'delete' && c.fileName === 'MSS-Report_Alpha-Co_2026-12.xlsx',
+        ),
+      ).toBe(true)
     } finally {
       if (origUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL
       else process.env.UPSTASH_REDIS_REST_URL = origUrl

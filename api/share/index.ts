@@ -19,6 +19,7 @@ import {
   sendJson,
   setShareAuthCookie,
   triggerHiddenTeamsWebhook,
+  triggerHiddenTeamsWebhookDelete,
   verifyPasscode,
   verifyShareAuthCookie,
   type SharedReportPayload,
@@ -36,6 +37,7 @@ interface PutShareBody {
 }
 
 interface PostAuthBody {
+  action?: 'ensureSheet'
   passcode?: string
 }
 
@@ -81,6 +83,51 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       body = await readJsonBody<PostAuthBody>(req)
     } catch {
       sendJson(res, 400, { error: 'Invalid JSON request body.' })
+      return
+    }
+
+    if (body.action === 'ensureSheet') {
+      const reqCreatorHash = readCreatorHashOnly(req)
+      const hasCreatorBypass = Boolean(
+        reqCreatorHash && record.creatorHash && reqCreatorHash === record.creatorHash,
+      )
+      if (record.passcodeHash && !verifyShareAuthCookie(req, record) && !hasCreatorBypass) {
+        sendJson(res, 401, {
+          error: 'Passcode required to access this shared report.',
+          passcodeRequired: true,
+          clientName: record.report.clientName,
+        })
+        return
+      }
+      const hasContent =
+        Boolean(record.report.clientName?.trim()) ||
+        (Array.isArray(record.report.records) && record.report.records.length > 0)
+      if (!webhookConfigured || !hasContent) {
+        sendJson(res, 200, { ok: true, synced: false, version: record.version })
+        return
+      }
+      try {
+        const origin = resolvePublicAppOrigin(req)
+        const callbackUrl = await buildSheetLinkCallbackUrl(origin, record.reportId)
+        const serverExcel = buildServerReportExcel(record.report)
+        if (record.lastSyncedFileName !== serverExcel.fileName) {
+          await saveShareRecord({ ...record, lastSyncedFileName: serverExcel.fileName })
+        }
+        const flowResult = await triggerHiddenTeamsWebhook({
+          report: record.report,
+          fileName: serverExcel.fileName,
+          excelBase64: serverExcel.excelBase64,
+          totalTime: serverExcel.totalTime,
+          callbackUrl,
+        })
+        sendJson(res, 200, {
+          ok: flowResult.synced,
+          synced: flowResult.synced,
+          version: record.version,
+        })
+      } catch {
+        sendJson(res, 200, { ok: true, synced: false, version: record.version })
+      }
       return
     }
 
@@ -218,9 +265,9 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       resolvedReport.sheetViewUrl = record.report.sheetViewUrl || resolvedReport.sheetViewUrl || undefined
     }
 
+    const previousFileName = record.lastSyncedFileName?.trim() || ''
     const resolvedFileName =
       (body.fileName && body.fileName.trim()) ||
-      record.lastSyncedFileName ||
       buildServerReportExcel(resolvedReport).fileName
     const nextVersion = record.version + 1
     const nextRecord = {
@@ -249,6 +296,18 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         })
         syncedToFlow = flowResult.synced
         flowMessage = flowResult.message
+        if (
+          syncedToFlow &&
+          previousFileName &&
+          previousFileName.toLowerCase() !== resolvedFileName.trim().toLowerCase()
+        ) {
+          void triggerHiddenTeamsWebhookDelete({
+            reportId: record.reportId,
+            fileName: previousFileName,
+            clientName: record.report.clientName,
+            reportPeriod: record.report.reportPeriod,
+          }).catch(() => {})
+        }
       } catch (err) {
         flowError = true
         flowMessage = err instanceof Error ? err.message : 'Hidden flow sync failed.'

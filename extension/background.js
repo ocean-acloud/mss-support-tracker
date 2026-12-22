@@ -739,8 +739,10 @@ async function getJiraMetadata(payload) {
     return { spaces: cached.spaces, companies: cached.companies }
   }
 
-  const discovered = await discoverCustomFields(baseUrl)
-  const spaces = await fetchSpaces(baseUrl)
+  const [discovered, spaces] = await Promise.all([
+    discoverCustomFields(baseUrl),
+    fetchSpaces(baseUrl),
+  ])
   const companies = await fetchExactCompanies(baseUrl, discovered, spaces, spaceKey)
 
   const orgSetLower = new Set(companies.map((c) => c.toLowerCase()))

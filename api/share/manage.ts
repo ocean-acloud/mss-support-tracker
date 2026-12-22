@@ -35,6 +35,7 @@ interface ManageRequestBody {
     | 'status'
     | 'listMyReports'
     | 'saveReport'
+    | 'ensureSheet'
     | 'deleteReport'
     | 'create'
     | 'regenerate'
@@ -205,6 +206,76 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   const jiraOwnerHash = identity.jiraOwnerHash || existing?.jiraOwnerHash
   const defaultSheetViewUrl = await getEffectiveDefaultSheetViewUrl(creatorHash, existing)
 
+  const previousFileName = existing?.lastSyncedFileName?.trim() || ''
+
+  if (action === 'ensureSheet') {
+    const targetReport = existing?.report ?? body.report
+    const hasContent =
+      targetReport &&
+      (Boolean(targetReport.clientName?.trim()) ||
+        (Array.isArray(targetReport.records) && targetReport.records.length > 0))
+    if (!targetReport || !hasContent || !webhookConfigured) {
+      sendJson(res, 200, {
+        creatorKey: identity.creatorKey,
+        ok: true,
+        synced: false,
+      })
+      return
+    }
+
+    const resolvedFileName =
+      (body.fileName && body.fileName.trim()) ||
+      buildServerReportExcel(targetReport).fileName
+
+    if (!existing) {
+      const nowIso = new Date().toISOString()
+      const cleanSheetUrl = isValidSheetFileUrl(targetReport.sheetViewUrl) || undefined
+      const nextRecord: ShareRecord = {
+        reportId,
+        token: '',
+        revoked: true,
+        version: 1,
+        report: {
+          ...targetReport,
+          id: reportId,
+          sheetViewUrl: cleanSheetUrl,
+          updatedAt: targetReport.updatedAt || nowIso,
+        },
+        updatedAt: nowIso,
+        sessionSecret: generateSessionSecret(),
+        creatorHash,
+        jiraOwnerHash,
+        defaultSheetViewUrl: defaultSheetViewUrl || undefined,
+        lastSyncedFileName: resolvedFileName,
+      }
+      await saveShareRecord(nextRecord)
+      await registerReportForCreator(reportId, creatorHash, jiraOwnerHash)
+    } else if (existing.lastSyncedFileName !== resolvedFileName) {
+      await saveShareRecord({ ...existing, lastSyncedFileName: resolvedFileName })
+    }
+
+    try {
+      const callbackUrl = await buildSheetLinkCallbackUrl(origin, reportId)
+      const result = await syncExcelToWebhookBestEffort(
+        targetReport,
+        { ...body, fileName: resolvedFileName },
+        callbackUrl,
+      )
+      sendJson(res, 200, {
+        creatorKey: identity.creatorKey,
+        ok: result.synced,
+        synced: result.synced,
+      })
+    } catch {
+      sendJson(res, 200, {
+        creatorKey: identity.creatorKey,
+        ok: true,
+        synced: false,
+      })
+    }
+    return
+  }
+
   if (action === 'saveReport' || action === 'pushOneDrive') {
     if (!body.report) {
       sendJson(res, 400, { error: 'report payload is required.' })
@@ -219,7 +290,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const cleanSheetUrl = isValidSheetFileUrl(body.report.sheetViewUrl) || undefined
     const resolvedFileName =
       (body.fileName && body.fileName.trim()) ||
-      existing?.lastSyncedFileName ||
       buildServerReportExcel(body.report).fileName
     const nextRecord: ShareRecord = existing
       ? {
@@ -266,6 +336,18 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       try {
         const callbackUrl = await buildSheetLinkCallbackUrl(origin, reportId)
         const result = await syncExcelToWebhookBestEffort(nextRecord.report, body, callbackUrl)
+        if (
+          result.synced &&
+          previousFileName &&
+          previousFileName.toLowerCase() !== result.fileName.trim().toLowerCase()
+        ) {
+          void triggerHiddenTeamsWebhookDelete({
+            reportId,
+            fileName: previousFileName,
+            clientName: existing?.report.clientName,
+            reportPeriod: existing?.report.reportPeriod,
+          }).catch(() => {})
+        }
         sendJson(res, 200, {
           creatorKey: identity.creatorKey,
           ok: result.synced,
@@ -345,7 +427,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const cleanSheetUrl = isValidSheetFileUrl(body.report.sheetViewUrl) || undefined
     const resolvedFileName =
       (body.fileName && body.fileName.trim()) ||
-      existing?.lastSyncedFileName ||
       buildServerReportExcel(body.report).fileName
 
     if (existing && !existing.revoked && existing.token) {
@@ -371,7 +452,19 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       if (webhookConfigured) {
         try {
           const callbackUrl = await buildSheetLinkCallbackUrl(origin, reportId)
-          await syncExcelToWebhookBestEffort(updatedExisting.report, body, callbackUrl)
+          const resSync = await syncExcelToWebhookBestEffort(updatedExisting.report, body, callbackUrl)
+          if (
+            resSync.synced &&
+            previousFileName &&
+            previousFileName.toLowerCase() !== resSync.fileName.trim().toLowerCase()
+          ) {
+            void triggerHiddenTeamsWebhookDelete({
+              reportId,
+              fileName: previousFileName,
+              clientName: existing?.report.clientName,
+              reportPeriod: existing?.report.reportPeriod,
+            }).catch(() => {})
+          }
         } catch {
           // Non-fatal initial sync
         }
@@ -440,7 +533,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const cleanSheetUrl = isValidSheetFileUrl(sourceReport.sheetViewUrl) || undefined
     const resolvedFileName =
       (body.fileName && body.fileName.trim()) ||
-      existing?.lastSyncedFileName ||
       buildServerReportExcel(sourceReport).fileName
     const nowIso = new Date().toISOString()
     const prevToken = existing?.token
@@ -470,7 +562,19 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     if (webhookConfigured) {
       try {
         const callbackUrl = await buildSheetLinkCallbackUrl(origin, reportId)
-        await syncExcelToWebhookBestEffort(nextRecord.report, body, callbackUrl)
+        const resSync = await syncExcelToWebhookBestEffort(nextRecord.report, body, callbackUrl)
+        if (
+          resSync.synced &&
+          previousFileName &&
+          previousFileName.toLowerCase() !== resSync.fileName.trim().toLowerCase()
+        ) {
+          void triggerHiddenTeamsWebhookDelete({
+            reportId,
+            fileName: previousFileName,
+            clientName: existing?.report.clientName,
+            reportPeriod: existing?.report.reportPeriod,
+          }).catch(() => {})
+        }
       } catch {
         // Non-fatal initial sync
       }

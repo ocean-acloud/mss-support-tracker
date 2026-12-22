@@ -12,6 +12,8 @@ import {
   ShareRevokedError,
   createShareLink as apiCreateShareLink,
   deleteOwnerServerReport as apiDeleteOwnerServerReport,
+  ensureOwnerServerSheet as apiEnsureOwnerServerSheet,
+  ensureSharedServerSheet as apiEnsureSharedServerSheet,
   fetchSharedReport as apiFetchSharedReport,
   fetchSharedReportIfChanged as apiFetchSharedReportIfChanged,
   getShareStatus as apiGetShareStatus,
@@ -53,6 +55,8 @@ export interface ShareClient {
   getShareStatus: typeof apiGetShareStatus
   listMyServerReports?: typeof apiListMyServerReports
   saveOwnerServerReport?: typeof apiSaveOwnerServerReport
+  ensureOwnerServerSheet?: typeof apiEnsureOwnerServerSheet
+  ensureSharedServerSheet?: typeof apiEnsureSharedServerSheet
   deleteOwnerServerReport?: typeof apiDeleteOwnerServerReport
   createShareLink: typeof apiCreateShareLink
   regenerateShareLink: typeof apiRegenerateShareLink
@@ -117,6 +121,12 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     saveOwnerServerReport:
       options.shareClient?.saveOwnerServerReport ??
       (options.shareClient ? undefined : apiSaveOwnerServerReport),
+    ensureOwnerServerSheet:
+      options.shareClient?.ensureOwnerServerSheet ??
+      (options.shareClient ? undefined : apiEnsureOwnerServerSheet),
+    ensureSharedServerSheet:
+      options.shareClient?.ensureSharedServerSheet ??
+      (options.shareClient ? undefined : apiEnsureSharedServerSheet),
     deleteOwnerServerReport:
       options.shareClient?.deleteOwnerServerReport ??
       (options.shareClient ? undefined : apiDeleteOwnerServerReport),
@@ -233,6 +243,9 @@ export function createReportStore(options: ReportStoreOptions = {}) {
   let deferredToastVersion = 0
   const isSyncingSharedInFlight = ref<boolean>(false)
   let isPollingShare = false
+  let isSyncingMyReports = false
+  let lastSyncedJiraIdentity = ''
+  const ensuredSheetTimestamps = new Map<string, number>()
   let jiraFetchGeneration = 0
   let lastCompleteFetchKey = ''
 
@@ -361,7 +374,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
   }
 
   function cloneRecordsSnapshot(recs: ReadonlyArray<SupportRecord>): SupportRecord[] {
-    return JSON.parse(JSON.stringify(recs)) as SupportRecord[]
+    return recs.map((r) => ({ ...r }))
   }
 
   function currentJiraIdentity(): string | undefined {
@@ -457,6 +470,72 @@ export function createReportStore(options: ReportStoreOptions = {}) {
           if (!liveByLower.has(key)) liveByLower.set(key, c)
         }
         jiraCompanies.value = Array.from(liveByLower.values()).sort((a, b) => a.localeCompare(b))
+      }
+    }
+  }
+
+  async function ensureActiveSheetInOneDrive(force = false): Promise<void> {
+    if (typeof globalThis.fetch !== 'function') return
+    if (
+      isAutoSyncingOneDrive.value ||
+      locks.isSyncingOneDrive ||
+      isSyncingSharedInFlight.value ||
+      pendingAutoOneDriveReportId !== null
+    ) {
+      return
+    }
+    const rep = activeReport.value
+    if (!rep || (!rep.clientName.trim() && rep.records.length === 0)) return
+
+    const fileName = buildReportFileName(rep, oneDriveConfig.value.fileNamePrefix)
+    const sig = `${rep.id}::${fileName}::${rep.updatedAt}`
+    if (!force && Date.now() - (ensuredSheetTimestamps.get(sig) ?? 0) < 20_000) {
+      return
+    }
+    ensuredSheetTimestamps.set(sig, Date.now())
+
+    if (isSharedMode.value) {
+      if (
+        shareStatus.value === 'active' &&
+        shareToken.value &&
+        shareWebhookConfigured.value &&
+        shareApi.ensureSharedServerSheet
+      ) {
+        await shareApi.ensureSharedServerSheet(shareToken.value).catch(() => {})
+      }
+      return
+    }
+
+    if (!oneDriveConfig.value.enabled && shareWebhookConfigured.value && shareApi.ensureOwnerServerSheet) {
+      await shareApi
+        .ensureOwnerServerSheet({
+          report: rep,
+          fileName,
+          creatorKey: ownerKey.value,
+          jiraIdentity: currentJiraIdentity(),
+        })
+        .catch(() => {})
+      return
+    }
+
+    if (oneDriveConfig.value.enabled && validateOneDriveConfig(oneDriveConfig.value) === null) {
+      try {
+        const { generateExcelBinary } = await import('../services/excelExportService')
+        const artifact = generateExcelBinary(
+          rep,
+          oneDriveConfig.value.fileNamePrefix,
+          jiraSession.value.siteUrl,
+        )
+        await oneDriveUploader(oneDriveConfig.value, {
+          fileName: artifact.fileName,
+          base64: artifact.base64,
+          clientName: rep.clientName,
+          reportPeriod: rep.reportPeriod,
+          recordCount: rep.records.length,
+          totalTime: formatMinutes(sumMinutes(rep.records)),
+        })
+      } catch {
+        // Non-blocking background restore
       }
     }
   }
@@ -1214,6 +1293,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     if (!isSharedMode.value && shareWebhookConfigured.value) {
       void fetchShareStatus()
     }
+    void ensureActiveSheetInOneDrive()
     return true
   }
 
@@ -1437,6 +1517,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       if (!isSharedMode.value && shareWebhookConfigured.value) {
         void fetchShareStatus()
       }
+      void ensureActiveSheetInOneDrive()
       ok = true
     } else if (
       !activeReport.value.clientName.trim() &&
@@ -1536,7 +1617,10 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       jiraSession.value = info
       if (info.status === 'connected') {
         if (!isSharedMode.value) {
-          void syncMyReportsFromServer()
+          const jid = currentJiraIdentity()
+          if (jid && jid !== lastSyncedJiraIdentity) {
+            void syncMyReportsFromServer()
+          }
         }
         // Seed spaces & companies previously discovered from this same Jira site so
         // Space resolution takes 0ms and scoped ticket fetches never drop cached companies.
@@ -1712,6 +1796,9 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       return null
     } finally {
       locks.isExporting = false
+      if (pendingAutoOneDriveReportId !== null) {
+        scheduleAutoOneDrivePush(pendingAutoOneDriveReportId)
+      }
     }
   }
 
@@ -1758,6 +1845,9 @@ export function createReportStore(options: ReportStoreOptions = {}) {
         return false
       } finally {
         locks.isSyncingOneDrive = false
+        if (pendingAutoOneDriveReportId !== null) {
+          scheduleAutoOneDrivePush(pendingAutoOneDriveReportId)
+        }
       }
     }
 
@@ -1791,6 +1881,9 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       return false
     } finally {
       locks.isSyncingOneDrive = false
+      if (pendingAutoOneDriveReportId !== null) {
+        scheduleAutoOneDrivePush(pendingAutoOneDriveReportId)
+      }
     }
   }
 
@@ -1802,6 +1895,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       fileNamePrefix: next.fileNamePrefix.trim() || 'MSS-Report',
     }
     persist()
+    void ensureActiveSheetInOneDrive(true)
     pushToast('success', 'OneDrive settings saved')
   }
 
@@ -2038,6 +2132,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
           pushToast('success', 'Pulled latest changes', `Updated to v${snapshot.version}`, 2500)
         }
       }
+      void ensureActiveSheetInOneDrive()
       return true
     } catch (err) {
       if (err instanceof SharePasscodeRequiredError) {
@@ -2068,6 +2163,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       applyServerSharedSnapshot(snapshot)
       deferredRemoteSnapshot.value = null
       pushToast('success', 'Report unlocked', snapshot.report.clientName || 'Shared report ready.', 2500)
+      void ensureActiveSheetInOneDrive()
       return true
     } catch (err) {
       if (err instanceof SharePasscodeRequiredError) {
@@ -2195,12 +2291,17 @@ export function createReportStore(options: ReportStoreOptions = {}) {
   }
 
   async function syncMyReportsFromServer(): Promise<void> {
-    if (isSharedMode.value || !shareApi.listMyServerReports) return
+    if (isSharedMode.value || !shareApi.listMyServerReports || isSyncingMyReports) return
+    isSyncingMyReports = true
     try {
+      const jiraId = currentJiraIdentity()
       const res = await shareApi.listMyServerReports({
         creatorKey: ownerKey.value,
-        jiraIdentity: currentJiraIdentity(),
+        jiraIdentity: jiraId,
       })
+      if (jiraId) {
+        lastSyncedJiraIdentity = jiraId
+      }
       rememberCreatorKey(res.creatorKey)
       shareWebhookConfigured.value = res.webhookConfigured
       if (typeof res.defaultSheetViewUrl === 'string') {
@@ -2254,58 +2355,98 @@ export function createReportStore(options: ReportStoreOptions = {}) {
         }
       }
 
-      if (!Array.isArray(res.items) || res.items.length === 0) {
-        return
-      }
+      const serverItems = Array.isArray(res.items) ? res.items : []
+      const serverById = new Map(serverItems.map((item) => [item.report.id, item]))
+      const localNewerReports: ReportDocument[] = []
 
-      const nextStatuses = { ...reportShareStatuses.value }
-      const byId = new Map(reports.value.map((r, idx) => [r.id, { report: r, idx }]))
-      const hasOnlyEmptyPlaceholder =
-        reports.value.length === 1 &&
-        !reports.value[0].clientName.trim() &&
-        reports.value[0].records.length === 0
-
-      const mergedList = hasOnlyEmptyPlaceholder ? [] : [...reports.value]
-      for (const item of res.items) {
-        if (deletedSet.has(item.report.id)) continue
-        nextStatuses[item.report.id] = item.status
-        const existingEntry = hasOnlyEmptyPlaceholder ? undefined : byId.get(item.report.id)
-        const serverSheetUrl =
-          typeof item.report.sheetViewUrl === 'string' &&
-          /^https:\/\/.+/i.test(item.report.sheetViewUrl.trim()) &&
-          !/\/:f:\//i.test(item.report.sheetViewUrl)
-            ? item.report.sheetViewUrl.trim()
-            : undefined
-        if (!existingEntry) {
-          mergedList.push({ ...item.report, sheetViewUrl: serverSheetUrl })
-        } else if ((item.report.updatedAt || '') > (existingEntry.report.updatedAt || '')) {
-          mergedList[existingEntry.idx] = {
-            ...item.report,
-            sheetViewUrl: serverSheetUrl ?? existingEntry.report.sheetViewUrl,
-          }
-        } else if (serverSheetUrl && existingEntry.report.sheetViewUrl !== serverSheetUrl) {
-          mergedList[existingEntry.idx] = {
-            ...existingEntry.report,
-            sheetViewUrl: serverSheetUrl,
-          }
+      for (const r of reports.value) {
+        if (deletedSet.has(r.id)) continue
+        if (!r.clientName.trim() && r.records.length === 0) continue
+        const serverItem = serverById.get(r.id)
+        if (!serverItem || (r.updatedAt || '') > (serverItem.report.updatedAt || '')) {
+          localNewerReports.push(r)
         }
       }
 
-      reportShareStatuses.value = nextStatuses
-      if (mergedList.length > 0) {
-        reports.value = mergedList
-        if (!reports.value.some((r) => r.id === activeReportId.value)) {
-          activeReportId.value = reports.value[0].id
-          if (!selectedCompany.value) {
-            selectedCompany.value = reports.value[0].clientName.trim()
+      if (serverItems.length > 0) {
+        const nextStatuses = { ...reportShareStatuses.value }
+        const byId = new Map(reports.value.map((r, idx) => [r.id, { report: r, idx }]))
+        const hasOnlyEmptyPlaceholder =
+          reports.value.length === 1 &&
+          !reports.value[0].clientName.trim() &&
+          reports.value[0].records.length === 0
+
+        const mergedList = hasOnlyEmptyPlaceholder ? [] : [...reports.value]
+        for (const item of serverItems) {
+          if (deletedSet.has(item.report.id)) continue
+          nextStatuses[item.report.id] = item.status
+          const existingEntry = hasOnlyEmptyPlaceholder ? undefined : byId.get(item.report.id)
+          const serverSheetUrl =
+            typeof item.report.sheetViewUrl === 'string' &&
+            /^https:\/\/.+/i.test(item.report.sheetViewUrl.trim()) &&
+            !/\/:f:\//i.test(item.report.sheetViewUrl)
+              ? item.report.sheetViewUrl.trim()
+              : undefined
+          if (!existingEntry) {
+            mergedList.push({ ...item.report, sheetViewUrl: serverSheetUrl })
+          } else if ((item.report.updatedAt || '') > (existingEntry.report.updatedAt || '')) {
+            mergedList[existingEntry.idx] = {
+              ...item.report,
+              sheetViewUrl: serverSheetUrl ?? existingEntry.report.sheetViewUrl,
+            }
+          } else if (serverSheetUrl && existingEntry.report.sheetViewUrl !== serverSheetUrl) {
+            mergedList[existingEntry.idx] = {
+              ...existingEntry.report,
+              sheetViewUrl: serverSheetUrl,
+            }
           }
         }
-        ownerShareStatus.value = reportShareStatuses.value[activeReportId.value] ?? null
-        persist(false)
-        ensureTickerRunning()
+
+        reportShareStatuses.value = nextStatuses
+        if (mergedList.length > 0) {
+          reports.value = mergedList
+          if (!reports.value.some((r) => r.id === activeReportId.value)) {
+            activeReportId.value = reports.value[0].id
+            if (!selectedCompany.value) {
+              selectedCompany.value = reports.value[0].clientName.trim()
+            }
+          }
+          persist(false)
+          ensureTickerRunning()
+        }
       }
+
+      ownerShareStatus.value = reportShareStatuses.value[activeReportId.value] ?? null
+
+      // Reconcile any local reports that were missing or newer than server snapshot
+      for (const localRep of localNewerReports) {
+        if (
+          localRep.id === activeReportId.value &&
+          (shareWebhookConfigured.value || oneDriveConfig.value.enabled)
+        ) {
+          if (!oneDriveConfig.value.enabled && shareApi.saveOwnerServerReport) {
+            void shareApi
+              .saveOwnerServerReport({
+                report: localRep,
+                fileName: buildReportFileName(localRep, oneDriveConfig.value.fileNamePrefix),
+                totalTime: formatMinutes(sumMinutes(localRep.records)),
+                creatorKey: ownerKey.value,
+                jiraIdentity: jiraId,
+              })
+              .then((saved) => rememberCreatorKey(saved.creatorKey))
+              .catch(() => {})
+          }
+        } else {
+          saveReportToServerQuietly(localRep)
+        }
+      }
+
+      // Always ensure the active report's .xlsx exists in OneDrive on refresh/startup
+      void ensureActiveSheetInOneDrive()
     } catch {
       // Ignore offline/initial sync errors
+    } finally {
+      isSyncingMyReports = false
     }
   }
 
