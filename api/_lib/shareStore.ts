@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import * as XLSXNamespace from 'xlsx'
+import { buildAnalyticsSheetData, injectNativeChartsIntoXlsx } from './excelAnalytics.js'
 
 // xlsx is CommonJS; normalize namespace vs default export across Node ESM and bundlers
 const XLSX = (
@@ -1446,7 +1447,20 @@ export function buildServerReportExcel(
 
   const workbook = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Support Report')
-  const excelBase64 = XLSX.write(workbook, { bookType: 'xlsx', type: 'base64' }) as string
+
+  const analytics = buildAnalyticsSheetData({
+    clientName: report.clientName || 'Report',
+    records,
+  })
+  const analyticsSheet = XLSX.utils.aoa_to_sheet(analytics.sheetData)
+  analyticsSheet['!cols'] = analytics.cols
+  analyticsSheet['!protect'] = { selectLockedCells: true, selectUnlockedCells: true }
+  XLSX.utils.book_append_sheet(workbook, analyticsSheet, 'Analytics')
+
+  const rawArray = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer | Uint8Array
+  const baseBytes = rawArray instanceof Uint8Array ? rawArray : new Uint8Array(rawArray)
+  const finalBytes = injectNativeChartsIntoXlsx(baseBytes, analytics.charts)
+  const excelBase64 = Buffer.from(finalBytes).toString('base64')
 
   const safePrefix = sanitizeServerFilenameSegment(prefix)
   const safeClient = sanitizeServerFilenameSegment(report.clientName || 'Report')

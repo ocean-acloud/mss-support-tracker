@@ -1,3 +1,5 @@
+import * as CFB from 'cfb'
+import * as XLSX from 'xlsx'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -177,6 +179,12 @@ describe('shareStore security primitives', () => {
     expect(excel.fileName).toBe('MSS-Report_Client-A.xlsx')
     expect(excel.excelBase64.length).toBeGreaterThan(20)
     expect(excel.totalTime).toBe('1:05')
+    const serverBytes = new Uint8Array(Buffer.from(excel.excelBase64, 'base64'))
+    const serverWb = XLSX.read(serverBytes, { type: 'array' })
+    expect(serverWb.SheetNames).toEqual(['Support Report', 'Analytics'])
+    const serverZip = CFB.read(serverBytes, { type: 'array' })
+    expect(CFB.find(serverZip, '/xl/charts/chart1.xml')).toBeTruthy()
+    expect(CFB.find(serverZip, '/xl/drawings/drawing1.xml')).toBeTruthy()
   })
 
   it('keeps multiple passcode-protected report tokens valid in the same cookie', () => {

@@ -95,6 +95,13 @@ let livePollHandle: ReturnType<typeof setInterval> | null = null
 let focusOutTimer: ReturnType<typeof setTimeout> | null = null
 
 watch(
+  () => store.isSharedMode.value,
+  () => {
+    selectedTab.value = 0
+  },
+)
+
+watch(
   () => store.shareStatus.value,
   (status) => {
     if (store.isSharedMode.value && status !== 'active') {
@@ -408,33 +415,8 @@ function handleOpenSharedSheet() {
         :now-ms="store.nowMs.value"
       />
 
-      <!-- Strictly limited Shared Mode: only Report & Time Log (no Jira Tickets or Analytics) -->
-      <ReportTable
-        v-if="store.isSharedMode.value"
-        :records="displayedRecords"
-        :total-time-formatted="displayedTotalTimeFormatted"
-        :total-remainder-seconds="displayedTotalRemainderSeconds"
-        :now-ms="store.nowMs.value"
-        :can-edit-record="store.canEditRecord"
-        :can-delete-record="store.canDeleteRecord"
-        :can-toggle-timer="store.canToggleTimer"
-        :editing-record-id="store.locks.editingRecordId"
-        :is-globally-locked="store.isGloballyLocked.value"
-        :is-shared-mode="true"
-        :selected-month="selectedMonth"
-        :total-record-count="store.records.value.length"
-        @start-timer="store.startTimer"
-        @stop-timer="store.stopTimer"
-        @reset-time="store.resetRecordTime"
-        @update-time="({ id, minutes }) => store.updateRecordTime(id, minutes)"
-        @update-application="({ id, itemApplication }) => store.updateRecordApplication(id, itemApplication)"
-        @edit-record="openEditRecord"
-        @delete-record="requestDeleteRecord"
-        @add-record="openAddRecord"
-        @clear-month="selectedMonth = ALL_MONTHS"
-      />
-
-      <TabGroup v-else :selected-index="selectedTab" @change="(idx: number) => (selectedTab = idx)">
+      <!-- Shared Mode shows Report & Time Log + Analytics (Jira Tickets remain hidden) -->
+      <TabGroup :selected-index="selectedTab" @change="(idx: number) => (selectedTab = idx)">
         <TabList class="flex gap-1 border-b border-slate-200">
           <Tab v-slot="{ selected }" as="template">
             <button
@@ -456,7 +438,7 @@ function handleOpenSharedSheet() {
             </button>
           </Tab>
 
-          <Tab v-slot="{ selected }" as="template">
+          <Tab v-if="!store.isSharedMode.value" v-slot="{ selected }" as="template">
             <button
               type="button"
               :class="[
@@ -505,7 +487,7 @@ function handleOpenSharedSheet() {
               :can-toggle-timer="store.canToggleTimer"
               :editing-record-id="store.locks.editingRecordId"
               :is-globally-locked="store.isGloballyLocked.value"
-              :jira-site-url="store.jiraSession.value.siteUrl"
+              :jira-site-url="store.isSharedMode.value ? undefined : store.jiraSession.value.siteUrl"
               :is-shared-mode="store.isSharedMode.value"
               :selected-month="selectedMonth"
               :total-record-count="store.records.value.length"
@@ -522,7 +504,7 @@ function handleOpenSharedSheet() {
             />
           </TabPanel>
 
-          <TabPanel class="focus:outline-none">
+          <TabPanel v-if="!store.isSharedMode.value" class="focus:outline-none">
             <JiraImportPanel
               :session="store.jiraSession.value"
               :tickets="store.jiraTickets.value"

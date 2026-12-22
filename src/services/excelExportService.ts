@@ -1,4 +1,9 @@
 import * as XLSX from 'xlsx'
+import {
+  buildAnalyticsSheetData,
+  injectNativeChartsIntoXlsx,
+  type NativeChartSpec,
+} from '../../api/_lib/excelAnalytics'
 import { REPORT_COLUMNS, type ReportDocument } from '../types/report'
 import { buildReportFileName } from '../utils/fileName'
 import { formatMinutes, sumMinutes } from '../utils/time'
@@ -51,7 +56,10 @@ function computeAutoFitColumnWidths(sheetData: ReadonlyArray<ReadonlyArray<strin
  * Rows include every month, sorted by ticket creation date (newest month first).
  * Embeds clickable Jira ticket hyperlinks and auto-fits all column widths to content.
  */
-export function buildExcelWorkbook(report: ReportDocument, jiraSiteUrl?: string): XLSX.WorkBook {
+function buildWorkbookAndCharts(
+  report: ReportDocument,
+  jiraSiteUrl?: string,
+): { workbook: XLSX.WorkBook; charts: NativeChartSpec[] } {
   const headerRow: string[] = [...REPORT_COLUMNS]
   const sortedRecords = sortNewestFirst(report.records)
 
@@ -95,7 +103,22 @@ export function buildExcelWorkbook(report: ReportDocument, jiraSiteUrl?: string)
 
   const workbook = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Support Report')
-  return workbook
+
+  // Second worksheet: Analytics summary tables (with native charts injected in generateExcelBinary)
+  const analytics = buildAnalyticsSheetData({
+    clientName: report.clientName,
+    records: sortedRecords,
+  })
+  const analyticsSheet = XLSX.utils.aoa_to_sheet(analytics.sheetData)
+  analyticsSheet['!cols'] = analytics.cols
+  analyticsSheet['!protect'] = { selectLockedCells: true, selectUnlockedCells: true }
+  XLSX.utils.book_append_sheet(workbook, analyticsSheet, 'Analytics')
+
+  return { workbook, charts: analytics.charts }
+}
+
+export function buildExcelWorkbook(report: ReportDocument, jiraSiteUrl?: string): XLSX.WorkBook {
+  return buildWorkbookAndCharts(report, jiraSiteUrl).workbook
 }
 
 function uint8ArrayToBase64(bytes: Uint8Array): string {
@@ -120,9 +143,10 @@ export function generateExcelBinary(
   prefix = 'MSS-Report',
   jiraSiteUrl?: string,
 ): GeneratedExcelArtifact {
-  const workbook = buildExcelWorkbook(report, jiraSiteUrl)
+  const { workbook, charts } = buildWorkbookAndCharts(report, jiraSiteUrl)
   const rawBuffer = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer | Uint8Array
-  const bytes = rawBuffer instanceof Uint8Array ? rawBuffer : new Uint8Array(rawBuffer)
+  const baseBytes = rawBuffer instanceof Uint8Array ? rawBuffer : new Uint8Array(rawBuffer)
+  const bytes = injectNativeChartsIntoXlsx(baseBytes, charts)
   const blobBytes = new Uint8Array(bytes.byteLength)
   blobBytes.set(bytes)
   const blob = new Blob([blobBytes.buffer], {

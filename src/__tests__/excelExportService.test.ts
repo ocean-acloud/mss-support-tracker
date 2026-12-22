@@ -1,3 +1,4 @@
+import * as CFB from 'cfb'
 import * as XLSX from 'xlsx'
 import { describe, expect, it } from 'vitest'
 import { buildExcelWorkbook, generateExcelBinary } from '../services/excelExportService'
@@ -102,5 +103,37 @@ describe('excelExportService', () => {
 
     // Worksheet carries read-only protection
     expect(sheet['!protect']).toEqual({ selectLockedCells: true, selectUnlockedCells: true })
+
+    // Second worksheet contains Analytics summary tables and native OOXML charts
+    expect(workbook.SheetNames).toEqual(['Support Report', 'Analytics'])
+    const analyticsRows = XLSX.utils.sheet_to_json<Array<string | number>>(
+      workbook.Sheets.Analytics,
+      { header: 1 },
+    )
+    const flatLabels = analyticsRows.map((row) => row[0])
+    expect(flatLabels).toContain('Total Time (h:mm)')
+    expect(flatLabels).toContain('Time by Month')
+    expect(flatLabels).toContain('Dec 2026')
+    expect(flatLabels).toContain('Nov 2026')
+    expect(flatLabels).toContain('Time by Category')
+    expect(flatLabels).toContain('Time by Engineer')
+    expect(flatLabels).toContain('Time by Item / Application')
+
+    // Generated .xlsx ZIP embeds native drawing, 4 charts, rels, and content types, and stays valid
+    const zip = CFB.read(artifact.bytes, { type: 'array' })
+    expect(CFB.find(zip, '/xl/drawings/drawing1.xml')).toBeTruthy()
+    expect(CFB.find(zip, '/xl/drawings/_rels/drawing1.xml.rels')).toBeTruthy()
+    expect(CFB.find(zip, '/xl/worksheets/_rels/sheet2.xml.rels')).toBeTruthy()
+    expect(CFB.find(zip, '/xl/charts/chart1.xml')).toBeTruthy()
+    expect(CFB.find(zip, '/xl/charts/chart2.xml')).toBeTruthy()
+    expect(CFB.find(zip, '/xl/charts/chart3.xml')).toBeTruthy()
+    expect(CFB.find(zip, '/xl/charts/chart4.xml')).toBeTruthy()
+    const ctXml = new TextDecoder().decode(
+      new Uint8Array(CFB.find(zip, '/[Content_Types].xml')!.content as ArrayLike<number>),
+    )
+    expect(ctXml).toContain('/xl/drawings/drawing1.xml')
+    expect(ctXml).toContain('/xl/charts/chart4.xml')
+    const reparsed = XLSX.read(artifact.bytes, { type: 'array' })
+    expect(reparsed.SheetNames).toEqual(['Support Report', 'Analytics'])
   })
 })
