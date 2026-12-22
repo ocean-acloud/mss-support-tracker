@@ -26,6 +26,8 @@ Fill in `.env.local` as needed:
 |---|---|
 | `TEAMS_WEBHOOK_URL` | Non-premium Power Automate Teams Webhook HTTP URL |
 | `ONEDRIVE_FOLDER_PATH` | Target OneDrive folder (default: `/MSS-Reports`, auto-created by OneDrive) |
+| `ONEDRIVE_VIEW_URL` | Base OneDrive folder URL (e.g. `https://<tenant>-my.sharepoint.com/personal/<user>/Documents/MSS-Reports`) so **View Sheet** opens each report's `.xlsx` file directly (`?web=1`) |
+| `PUBLIC_APP_URL` | Optional deployed HTTPS app URL for Power Automate callbacks (auto-detected on Vercel) |
 | `UPSTASH_REDIS_REST_URL` | Optional locally (uses `.mss-local-share.json`); required on Vercel |
 | `UPSTASH_REDIS_REST_TOKEN` | Optional locally; required on Vercel |
 
@@ -40,24 +42,55 @@ Fill in `.env.local` as needed:
 
 ## Power Automate Flow Setup (Standard / Non-Premium)
 
+### 1. Main Teams Webhook Flow (Create/Update `.xlsx`, Auto-Link Sheet, Delete File)
+
 1. In [Power Automate](https://make.powerautomate.com), create an **Instant cloud flow**.
 2. Add trigger **Microsoft Teams -> When a Teams webhook request is received** and set **Who can trigger the flow?** to **Anyone**.
-3. Add action **OneDrive for Business -> Create file** using expression (`fx`) values:
-   - **Folder Path:** `triggerBody()?['folderPath']`
-   - **File Name:** `triggerBody()?['fileName']`
-   - **File Content:** `base64ToBinary(triggerBody()?['contentBase64'])`
-4. Save the flow, copy the generated **HTTP URL**, and set it as `TEAMS_WEBHOOK_URL` in `.env.local` / Vercel Environment Variables.
-5. (Optional) Export the flow (**My flows -> ... -> Export -> Package (.zip)**) and attach it to your GitHub Release alongside the extension archive.
+3. Add **Control -> Condition**:
+   - Left (`fx`): `triggerBody()?['action']`
+   - Condition: `is equal to`
+   - Right: `delete`
+4. **If yes (True)** — deletes the `.xlsx` in OneDrive when you delete a report in the app:
+   - **OneDrive for Business -> Get file metadata using path** with File Path (`fx`): `concat(triggerBody()?['folderPath'], '/', triggerBody()?['fileName'])`
+   - **OneDrive for Business -> Delete file** using **Id** from *Get file metadata using path*.
+5. **If no (False)** — creates/updates the `.xlsx` and sends its direct View-Only link back to the app:
+   - **OneDrive for Business -> Create file**:
+     - **Folder Path:** `triggerBody()?['folderPath']`
+     - **File Name:** `triggerBody()?['fileName']`
+     - **File Content:** `base64ToBinary(triggerBody()?['contentBase64'])`
+   - **OneDrive for Business -> Create share link** (keep action name `Create share link`):
+     - **File:** **Id** from *Create file*
+     - **Link type:** `View`
+     - **Link scope:** `Organization` (or `Anonymous` for external viewers)
+   - **OneDrive for Business -> Upload file from URL** (free callback instead of Premium HTTP):
+     - **Source URL (`fx`):** `concat(triggerBody()?['callbackUrl'], '&webUrl=', encodeUriComponent(outputs('Create_share_link')?['body/WebUrl']))`
+     - **Destination File Path:** `/MSS-Reports/.mss-sync.json`
+     - **Overwrite:** `Yes`
+6. Save the flow, copy the generated **HTTP URL**, and set it as `TEAMS_WEBHOOK_URL` in `.env.local` / Vercel Environment Variables.
+7. (Optional) Export the flow (**My flows -> ... -> Export -> Package (.zip)**) and attach it to your GitHub Release alongside the extension archive.
+
+### 2. Optional File-Deleted Flow (Auto-Remove Report When `.xlsx` Is Deleted in OneDrive)
+
+1. Create an **Automated cloud flow** with trigger **SharePoint -> When a file is deleted**:
+   - **Site Address** (custom value): `https://<tenant>-my.sharepoint.com/personal/<user>`
+   - **Library Name** (custom value): `Documents`
+   - **Folder:** `/MSS-Reports`
+2. Add **OneDrive for Business -> Upload file from URL**:
+   - **Source URL (`fx`):** `concat('https://<your-vercel-app>/api/share/onedrive-callback?event=fileDeleted&sig=<sig>&fileName=', encodeUriComponent(triggerOutputs()?['body/{FilenameWithExtension}']))` (replace `<sig>` with the `deleteCallbackUrl` signature returned by `/api/share/manage`)
+   - **Destination File Path:** `/MSS-Reports/.mss-sync.json`
+   - **Overwrite:** `Yes`
+3. Save the flow. Note: Power Automate callbacks require a public HTTPS URL (such as your deployed Vercel domain).
 
 ## Deploy on Vercel
 
-No separate backend server is required. Vercel deploys the Vite SPA (`dist/`) and runs `api/share/index.ts` and `api/share/manage.ts` as Serverless Functions.
+No separate backend server is required. Vercel deploys the Vite SPA (`dist/`) and runs `api/share/index.ts`, `api/share/manage.ts`, and `api/share/onedrive-callback.ts` as Serverless Functions.
 
 1. Push this repository to GitHub and import it in Vercel.
 2. In your Vercel project, open **Storage -> Create Database -> Upstash Redis** (free tier) and connect it to the project (auto-injects `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN`).
 3. Under **Settings -> Environment Variables**, add:
    - `TEAMS_WEBHOOK_URL`
    - `ONEDRIVE_FOLDER_PATH` (e.g. `/MSS-Reports`)
+   - `ONEDRIVE_VIEW_URL` (e.g. `https://<tenant>-my.sharepoint.com/personal/<user>/Documents/MSS-Reports`)
 4. Trigger a deploy / redeploy.
 
 ## Scripts

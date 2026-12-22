@@ -15,9 +15,6 @@ import ToastContainer from './components/ToastContainer.vue'
 
 const AnalyticsPanel = defineAsyncComponent(() => import('./components/AnalyticsPanel.vue'))
 const JiraImportPanel = defineAsyncComponent(() => import('./components/JiraImportPanel.vue'))
-const SharedSheetViewerDialog = defineAsyncComponent(
-  () => import('./components/SharedSheetViewerDialog.vue'),
-)
 import { useReportStore } from './stores/useReportStore'
 import type { JiraTicket, OneDriveConfig, SupportRecord, SupportRecordDraft } from './types/report'
 
@@ -29,7 +26,6 @@ const editingRecord = ref<SupportRecord | null>(null)
 const isOneDriveDialogOpen = ref(false)
 const isReportSettingsOpen = ref(false)
 const isShareDialogOpen = ref(false)
-const isSharedSheetOpen = ref(false)
 const passcodeAttempt = ref('')
 const recordToDelete = ref<SupportRecord | null>(null)
 
@@ -194,40 +190,27 @@ function handleOpenSharedSheet() {
   if (store.isSharedMode.value) {
     store.pushToast(
       'info',
-      'OneDrive sheet link not set yet',
-      'Ask the report owner to attach the OneDrive View-Only link.',
+      'Excel sheet link not ready yet',
+      'Ask the report owner to save the report or configure ONEDRIVE_VIEW_URL on the server.',
     )
     return
   }
   if (
     !store.activeReport.value.clientName.trim() &&
-    store.activeReport.value.records.length === 0 &&
-    store.defaultSheetViewUrl.value
+    store.activeReport.value.records.length === 0
   ) {
     store.pushToast(
       'info',
       'Select a company first',
-      'Choose a company or add a record so its Excel sheet can be opened in OneDrive.',
+      'Choose a company or add a record to open its Excel sheet in OneDrive.',
     )
     return
   }
-  isSharedSheetOpen.value = true
-}
-
-async function handleSaveSheetLink(payload: { reportUrl: string; openAfter: boolean }) {
-  const prevReport = store.activeReport.value.sheetViewUrl ?? ''
-  if (payload.reportUrl !== prevReport) {
-    const ok = store.updateReportSheetViewUrl(payload.reportUrl)
-    if (!ok) return
-  }
-
-  isSharedSheetOpen.value = false
-  if (payload.openAfter) {
-    const target = store.effectiveSheetViewUrl.value
-    if (target) {
-      window.open(target, '_blank', 'noopener,noreferrer')
-    }
-  }
+  store.pushToast(
+    'info',
+    'Excel sheet link not ready yet',
+    'Save the report or set ONEDRIVE_VIEW_URL on the server so View Sheet opens the file directly.',
+  )
 }
 </script>
 
@@ -261,7 +244,6 @@ async function handleSaveSheetLink(payload: { reportUrl: string; openAfter: bool
       @export-excel="store.exportToExcel"
       @sync-one-drive="store.syncToOneDrive"
       @open-one-drive-settings="isOneDriveDialogOpen = true"
-      @open-sheet-setup="isSharedSheetOpen = true"
     />
 
     <JiraSessionBanner
@@ -553,22 +535,11 @@ async function handleSaveSheetLink(payload: { reportUrl: string; openAfter: bool
       :share-status="store.ownerShareStatus.value"
       :is-busy="Boolean(store.locks.isSyncingShare)"
       :default-folder-path="store.oneDriveConfig.value.folderPath"
-      :effective-sheet-view-url="store.effectiveSheetViewUrl.value"
       @close="isShareDialogOpen = false"
       @generate="(passcode: string) => store.generateShareLink(passcode)"
       @regenerate="(passcode?: string) => store.regenerateShareLink(passcode)"
       @set-passcode="(passcode: string) => store.setSharePasscode(passcode)"
       @revoke="store.revokeShareLink"
-      @save-sheet-view-url="store.updateReportSheetViewUrl"
-    />
-
-    <SharedSheetViewerDialog
-      :open="isSharedSheetOpen"
-      :active-report="store.activeReport.value"
-      :delete-callback-url="store.deleteCallbackUrl.value"
-      :folder-path="store.oneDriveConfig.value.folderPath"
-      @close="isSharedSheetOpen = false"
-      @save-link="handleSaveSheetLink"
     />
 
     <ConfirmDialog
