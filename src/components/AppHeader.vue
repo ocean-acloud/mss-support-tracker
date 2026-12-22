@@ -74,6 +74,7 @@ const emit = defineEmits<{
   exportExcel: []
   syncOneDrive: []
   openOneDriveSettings: []
+  openSheetSetup: []
 }>()
 </script>
 
@@ -294,8 +295,21 @@ const emit = defineEmits<{
                 </MenuItem>
               </div>
 
-              <div v-if="!isSharedMode && !(serverWebhookConfigured && !oneDriveConfig.enabled)" class="p-1">
+              <div v-if="!isSharedMode" class="p-1">
                 <MenuItem v-slot="{ active }">
+                  <button
+                    type="button"
+                    :class="[
+                      active ? 'bg-slate-100 text-slate-900' : 'text-slate-700',
+                      'flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs font-medium',
+                    ]"
+                    @click="emit('openSheetSetup')"
+                  >
+                    <FileSpreadsheet class="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                    <span>OneDrive Sheet &amp; Flow Setup...</span>
+                  </button>
+                </MenuItem>
+                <MenuItem v-if="!(serverWebhookConfigured && !oneDriveConfig.enabled)" v-slot="{ active }">
                   <button
                     type="button"
                     :class="[

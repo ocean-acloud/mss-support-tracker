@@ -199,6 +199,18 @@ function handleOpenSharedSheet() {
     )
     return
   }
+  if (
+    !store.activeReport.value.clientName.trim() &&
+    store.activeReport.value.records.length === 0 &&
+    store.defaultSheetViewUrl.value
+  ) {
+    store.pushToast(
+      'info',
+      'Select a company first',
+      'Choose a company or add a record so its Excel sheet can be opened in OneDrive.',
+    )
+    return
+  }
   isSharedSheetOpen.value = true
 }
 
@@ -249,6 +261,7 @@ async function handleSaveSheetLink(payload: { reportUrl: string; openAfter: bool
       @export-excel="store.exportToExcel"
       @sync-one-drive="store.syncToOneDrive"
       @open-one-drive-settings="isOneDriveDialogOpen = true"
+      @open-sheet-setup="isSharedSheetOpen = true"
     />
 
     <JiraSessionBanner

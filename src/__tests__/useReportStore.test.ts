@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { JiraSessionService, type JiraExtensionTransport } from '../services/jiraSessionService'
 import { createReportStore } from '../stores/useReportStore'
 import type { JiraMetadata, JiraSessionInfo, JiraTicket } from '../types/report'
+import { buildDirectOneDriveSheetUrl } from '../utils/fileName'
 
 function createMemoryStorage(): Storage {
   const map = new Map<string, string>()
@@ -558,6 +559,57 @@ describe('useReportStore', () => {
     expect(store.reports.value.some((r) => r.id === fwReportId)).toBe(false)
     expect(store.reports.value).toHaveLength(1)
     expect(store.activeReport.value.clientName).toBe('')
+    store.dispose()
+  })
+
+  it('builds direct Excel Online ?web=1 URLs from folder URLs and prefers per-report :x: links', async () => {
+    expect(
+      buildDirectOneDriveSheetUrl(
+        'https://acloudasia-my.sharepoint.com/personal/ocean_nguyen_acloud_asia/Documents/MSS-Reports',
+        'MSS-Report_Frontier-Wealth_2026-12.xlsx',
+      ),
+    ).toBe(
+      'https://acloudasia-my.sharepoint.com/personal/ocean_nguyen_acloud_asia/Documents/MSS-Reports/MSS-Report_Frontier-Wealth_2026-12.xlsx?web=1',
+    )
+
+    expect(
+      buildDirectOneDriveSheetUrl(
+        'https://acloudasia-my.sharepoint.com/:f:/r/personal/ocean_nguyen_acloud_asia/_layouts/15/onedrive.aspx?id=%2Fpersonal%2Focean%5Fnguyen%5Facloud%5Fasia%2FDocuments%2FMSS%2DReports&share=abc',
+        'MSS-Report_Frontier-Wealth_2026-12.xlsx',
+      ),
+    ).toBe(
+      'https://acloudasia-my.sharepoint.com/personal/ocean_nguyen_acloud_asia/Documents/MSS-Reports/MSS-Report_Frontier-Wealth_2026-12.xlsx?web=1',
+    )
+
+    const storage = createMemoryStorage()
+    const store = createReportStore({
+      storage,
+      shareClient: {
+        async listMyServerReports() {
+          return {
+            webhookConfigured: false,
+            defaultSheetViewUrl:
+              'https://acloudasia-my.sharepoint.com/personal/ocean_nguyen_acloud_asia/Documents/MSS-Reports',
+            items: [],
+          }
+        },
+      },
+    })
+    await store.syncMyReportsFromServer()
+    // Empty unnamed report does not link to a nonexistent sheet yet
+    expect(store.effectiveSheetViewUrl.value).toBe('')
+
+    // Selecting a company immediately resolves to that report's direct .xlsx web URL
+    expect(store.selectClient('Frontier Wealth')).toBe(true)
+    expect(store.effectiveSheetViewUrl.value).toContain(
+      '/Documents/MSS-Reports/MSS-Report_Frontier-Wealth_',
+    )
+    expect(store.effectiveSheetViewUrl.value).toMatch(/\.xlsx\?web=1$/)
+
+    // Tokenized :x: link overrides the path-based URL
+    const tokenLink = 'https://acloudasia-my.sharepoint.com/:x:/r/personal/ocean_nguyen_acloud_asia/FW.xlsx'
+    expect(store.updateReportSheetViewUrl(tokenLink)).toBe(true)
+    expect(store.effectiveSheetViewUrl.value).toBe(tokenLink)
     store.dispose()
   })
 })

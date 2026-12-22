@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
-import { promises as fs } from 'node:fs'
+import { promises as fs, readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 import * as XLSX from 'xlsx'
@@ -893,7 +893,24 @@ export async function buildFileDeletedCallbackUrl(origin: string): Promise<strin
 }
 
 export function getDefaultOneDriveViewUrl(): string {
-  return isValidHttpsUrl(process.env.ONEDRIVE_VIEW_URL)
+  const fromEnv = isValidHttpsUrl(process.env.ONEDRIVE_VIEW_URL)
+  if (fromEnv) return fromEnv
+  if (process.env.NODE_ENV !== 'production') {
+    try {
+      const envLocal = readFileSync(path.resolve(process.cwd(), '.env.local'), 'utf8')
+      for (const line of envLocal.split(/\r?\n/)) {
+        const match = line.match(/^ONEDRIVE_VIEW_URL=(.*)$/)
+        if (match) {
+          const val = match[1].trim().replace(/^['"]|['"]$/g, '')
+          const valid = isValidHttpsUrl(val)
+          if (valid) return valid
+        }
+      }
+    } catch {
+      // Ignore missing .env.local
+    }
+  }
+  return ''
 }
 
 export async function getEffectiveDefaultSheetViewUrl(

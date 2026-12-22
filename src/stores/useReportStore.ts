@@ -46,7 +46,7 @@ import {
   type SupportRecordDraft,
   type ToastMessage,
 } from '../types/report'
-import { buildReportFileName } from '../utils/fileName'
+import { buildDirectOneDriveSheetUrl, buildReportFileName } from '../utils/fileName'
 import { accumulateElapsedTime, formatMinutes, sumMinutes } from '../utils/time'
 
 export interface ShareClient {
@@ -382,8 +382,15 @@ export function createReportStore(options: ReportStoreOptions = {}) {
   }
 
   const effectiveSheetViewUrl = computed<string>(() => {
-    const repUrl = (activeReport.value?.sheetViewUrl ?? '').trim()
+    const rep = activeReport.value
+    const repUrl = (rep?.sheetViewUrl ?? '').trim()
     if (/^https:\/\/.+/i.test(repUrl) && !/\/:f:\//i.test(repUrl)) return repUrl
+
+    const defUrl = defaultSheetViewUrl.value.trim()
+    if (rep && defUrl && (rep.clientName.trim() || rep.records.length > 0)) {
+      const fileName = buildReportFileName(rep, oneDriveConfig.value.fileNamePrefix)
+      return buildDirectOneDriveSheetUrl(defUrl, fileName)
+    }
     return ''
   })
 
@@ -1176,8 +1183,12 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     ownerShareStatus.value = null
     baseSharedRecords.value = []
     pendingDeletedRecordIds.clear()
-    persist()
-    saveReportToServerQuietly(base)
+    if (!isSharedMode.value && (shareWebhookConfigured.value || oneDriveConfig.value.enabled)) {
+      persist(true)
+    } else {
+      persist()
+      saveReportToServerQuietly(base)
+    }
     if (!isSharedMode.value && shareWebhookConfigured.value) {
       void fetchShareStatus()
     }
@@ -1432,8 +1443,12 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       // Only reuse the initial unnamed empty placeholder report; never overwrite another company's report
       activeReport.value.clientName = trimmed
       activeReport.value.updatedAt = new Date().toISOString()
-      persist()
-      saveReportToServerQuietly(activeReport.value)
+      if (!isSharedMode.value && (shareWebhookConfigured.value || oneDriveConfig.value.enabled)) {
+        persist(true)
+      } else {
+        persist()
+        saveReportToServerQuietly(activeReport.value)
+      }
       ok = true
     } else {
       const created = createReport({
