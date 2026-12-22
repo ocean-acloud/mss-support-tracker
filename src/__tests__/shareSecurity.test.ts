@@ -814,4 +814,223 @@ describe('shareStore security primitives', () => {
       resetLocalFallbackForTest()
     }
   })
+
+  it('enforces OWNER_SECRET auth, lockout, cross-origin CSRF checks, and guest OneDrive filename pinning', async () => {
+    const kv = new Map<string, string>()
+    const sets = new Map<string, Set<string>>()
+    const webhookCalls: Array<Record<string, unknown>> = []
+    const envKeys = [
+      'UPSTASH_REDIS_REST_URL',
+      'UPSTASH_REDIS_REST_TOKEN',
+      'TEAMS_WEBHOOK_URL',
+      'OWNER_SECRET',
+    ]
+    const saved = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]))
+    const origFetch = globalThis.fetch
+
+    process.env.UPSTASH_REDIS_REST_URL = 'https://mock-redis.local'
+    process.env.UPSTASH_REDIS_REST_TOKEN = 'mock-token'
+    process.env.TEAMS_WEBHOOK_URL = 'https://mock-teams-webhook.local/trigger'
+    process.env.OWNER_SECRET = 'SuperStrongOwnerPass!2026'
+
+    globalThis.fetch = vi.fn(async (url, init) => {
+      const target = String(url)
+      if (target.startsWith('https://mock-teams-webhook.local')) {
+        webhookCalls.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+        return new Response('accepted', { status: 202 })
+      }
+      const execCmd = (args: string[]): unknown => {
+        const [cmd, key, val] = args
+        if (cmd === 'GET') return kv.get(key) ?? null
+        if (cmd === 'MGET') return args.slice(1).map((k) => kv.get(k) ?? null)
+        if (cmd === 'SET') {
+          kv.set(key, val)
+          return 'OK'
+        }
+        if (cmd === 'DEL') {
+          kv.delete(key)
+          return 1
+        }
+        if (cmd === 'SADD') {
+          const s = sets.get(key) ?? new Set<string>()
+          s.add(val)
+          sets.set(key, s)
+          return 1
+        }
+        if (cmd === 'SREM') {
+          sets.get(key)?.delete(val)
+          return 1
+        }
+        if (cmd === 'SMEMBERS') {
+          return Array.from(sets.get(key) ?? [])
+        }
+        return null
+      }
+      const parsedBody = JSON.parse(String(init?.body ?? '[]')) as unknown
+      if (target.endsWith('/pipeline') && Array.isArray(parsedBody)) {
+        return new Response(
+          JSON.stringify(parsedBody.map((c) => ({ result: execCmd(c as string[]) }))),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return new Response(JSON.stringify({ result: execCmd(parsedBody as string[]) }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }) as typeof fetch
+
+    const invoke = async (
+      handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>,
+      reqInput: {
+        method: string
+        url: string
+        ip?: string
+        headers?: Record<string, string>
+        body?: unknown
+      },
+    ) => {
+      let statusCode = 200
+      let rawBody = ''
+      const resHeaders = new Map<string, string | string[]>()
+      const req = {
+        method: reqInput.method,
+        url: reqInput.url,
+        headers: { host: 'app.example.com', ...(reqInput.headers ?? {}) },
+        body: reqInput.body,
+        socket: { remoteAddress: reqInput.ip ?? '10.0.0.5' },
+      } as unknown as IncomingMessage
+      const res = {
+        writableEnded: false,
+        get statusCode() {
+          return statusCode
+        },
+        set statusCode(code: number) {
+          statusCode = code
+        },
+        getHeader(name: string) {
+          return resHeaders.get(name.toLowerCase())
+        },
+        setHeader(name: string, value: string | string[]) {
+          resHeaders.set(name.toLowerCase(), value)
+        },
+        end(chunk?: string) {
+          rawBody += chunk ?? ''
+        },
+      } as unknown as ServerResponse
+      await handler(req, res)
+      return {
+        statusCode,
+        data: JSON.parse(rawBody || '{}') as Record<string, unknown>,
+        setCookies: ([] as string[]).concat(
+          (resHeaders.get('set-cookie') as string | string[] | undefined) ?? [],
+        ),
+      }
+    }
+
+    try {
+      resetRateLimitersForTest()
+      const creatorKey = 'ck_secureowner1234567890abcd'
+      const report = {
+        id: 'rep-sec-1',
+        clientName: 'Frontier Wealth',
+        reportPeriod: '2026-12',
+        title: 'Monthly MSS Report',
+        records: [],
+        updatedAt: '2026-12-22T01:00:00Z',
+      }
+
+      // 1. Cross-site Origin is rejected with 403
+      const csrf = await invoke(shareManageHandler, {
+        method: 'POST',
+        url: '/api/share/manage',
+        headers: { origin: 'https://evil.example.net' },
+        body: { action: 'listMyReports' },
+      })
+      expect(csrf.statusCode).toBe(403)
+
+      // 2. Unauthenticated owner actions return 401 and never trigger OneDrive webhook
+      const unauth = await invoke(shareManageHandler, {
+        method: 'POST',
+        url: '/api/share/manage',
+        headers: { 'x-creator-key': creatorKey },
+        body: { action: 'saveReport', reportId: report.id, report },
+      })
+      expect(unauth.statusCode).toBe(401)
+      expect(unauth.data.requiresOwnerAuth).toBe(true)
+      expect(webhookCalls).toHaveLength(0)
+
+      // 3. Brute-force lockout on ownerLogin (5 failures -> 429)
+      for (let i = 0; i < 4; i++) {
+        const fail = await invoke(shareManageHandler, {
+          method: 'POST',
+          url: '/api/share/manage',
+          ip: '10.0.0.99',
+          body: { action: 'ownerLogin', passphrase: 'wrong' },
+        })
+        expect(fail.statusCode).toBe(401)
+      }
+      const locked = await invoke(shareManageHandler, {
+        method: 'POST',
+        url: '/api/share/manage',
+        ip: '10.0.0.99',
+        body: { action: 'ownerLogin', passphrase: 'wrong' },
+      })
+      expect(locked.statusCode).toBe(429)
+
+      // 4. Valid ownerLogin sets HttpOnly; SameSite=Strict cookie
+      const loginOk = await invoke(shareManageHandler, {
+        method: 'POST',
+        url: '/api/share/manage',
+        ip: '10.0.0.10',
+        body: { action: 'ownerLogin', passphrase: process.env.OWNER_SECRET },
+      })
+      expect(loginOk.statusCode).toBe(200)
+      const ownerCookie = loginOk.setCookies.find((c) => c.startsWith('mss_owner_auth='))
+      expect(ownerCookie).toBeTruthy()
+      expect(ownerCookie).toContain('HttpOnly')
+      expect(ownerCookie).toContain('SameSite=Strict')
+      const cookieHeader = ownerCookie!.split(';')[0]
+
+      // 5. Authenticated owner can create report and share link
+      const created = await invoke(shareManageHandler, {
+        method: 'POST',
+        url: '/api/share/manage',
+        ip: '10.0.0.10',
+        headers: { cookie: cookieHeader, 'x-creator-key': creatorKey },
+        body: { action: 'create', reportId: report.id, report },
+      })
+      expect(created.statusCode).toBe(200)
+      const token = String(created.data.token)
+      webhookCalls.length = 0
+
+      // 6. Guest PUT cannot tamper with clientName or OneDrive fileName
+      const guestPut = await invoke(shareIndexHandler, {
+        method: 'PUT',
+        url: `/api/share?token=${encodeURIComponent(token)}`,
+        ip: '10.0.0.20',
+        headers: { origin: 'https://app.example.com' },
+        body: {
+          expectedVersion: created.data.version,
+          fileName: '../../evil.xlsx',
+          report: {
+            ...report,
+            clientName: 'Tampered Client',
+            title: 'Tampered Title',
+          },
+        },
+      })
+      expect(guestPut.statusCode).toBe(200)
+      expect((guestPut.data.report as { clientName: string }).clientName).toBe('Frontier Wealth')
+      expect((guestPut.data.report as { title: string }).title).toBe('Monthly MSS Report')
+      expect(webhookCalls).toHaveLength(1)
+      expect(webhookCalls[0].fileName).toBe('MSS-Report_Frontier-Wealth.xlsx')
+    } finally {
+      for (const k of envKeys) {
+        if (saved[k] === undefined) delete process.env[k]
+        else process.env[k] = saved[k]
+      }
+      globalThis.fetch = origFetch
+      resetRateLimitersForTest()
+    }
+  })
 })

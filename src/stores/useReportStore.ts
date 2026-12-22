@@ -18,6 +18,7 @@ import {
   fetchSharedReportIfChanged as apiFetchSharedReportIfChanged,
   getShareStatus as apiGetShareStatus,
   listMyServerReports as apiListMyServerReports,
+  ownerLogin as apiOwnerLogin,
   pushServerOneDriveReport as apiPushServerOneDriveReport,
   pushSharedReport as apiPushSharedReport,
   regenerateShareLink as apiRegenerateShareLink,
@@ -66,6 +67,7 @@ export interface ShareClient {
   setLocalServerWebhook: typeof apiSetLocalServerWebhook
   fetchSharedReport: typeof apiFetchSharedReport
   fetchSharedReportIfChanged?: typeof apiFetchSharedReportIfChanged
+  ownerLogin?: typeof apiOwnerLogin
   verifySharedPasscode: typeof apiVerifySharedPasscode
   pushSharedReport: typeof apiPushSharedReport
   pushServerOneDriveReport: typeof apiPushServerOneDriveReport
@@ -137,6 +139,9 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     setDefaultServerSheetViewUrl:
       options.shareClient?.setDefaultServerSheetViewUrl ??
       (options.shareClient ? undefined : apiSetDefaultServerSheetViewUrl),
+    ownerLogin:
+      options.shareClient?.ownerLogin ??
+      (options.shareClient ? undefined : apiOwnerLogin),
     setLocalServerWebhook: options.shareClient?.setLocalServerWebhook ?? apiSetLocalServerWebhook,
     fetchSharedReport: options.shareClient?.fetchSharedReport ?? apiFetchSharedReport,
     fetchSharedReportIfChanged:
@@ -187,6 +192,9 @@ export function createReportStore(options: ReportStoreOptions = {}) {
   const deferredRemoteSnapshot = ref<SharedReportSnapshot | null>(null)
   const ownerShareStatus = ref<ShareManageStatus | null>(null)
   const reportShareStatuses = ref<Record<string, ShareManageStatus>>({})
+  const ownerAuthRequired = ref<boolean>(false)
+  const ownerAuthError = ref<string | null>(null)
+  const isUnlockingOwner = ref<boolean>(false)
 
   function loadOrCreateCreatorKey(): string {
     const existing = (storage?.getItem('mss_creator_key') ?? '').trim()
@@ -506,6 +514,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       return
     }
 
+    if (ownerAuthRequired.value) return
     if (!oneDriveConfig.value.enabled && shareWebhookConfigured.value && shareApi.ensureOwnerServerSheet) {
       await shareApi
         .ensureOwnerServerSheet({
@@ -514,7 +523,12 @@ export function createReportStore(options: ReportStoreOptions = {}) {
           creatorKey: ownerKey.value,
           jiraIdentity: currentJiraIdentity(),
         })
-        .catch(() => {})
+        .catch((err) => {
+          if (err instanceof ShareOwnerAuthError) {
+            ownerAuthRequired.value = true
+            shareWebhookConfigured.value = err.webhookConfigured
+          }
+        })
       return
     }
 
@@ -541,7 +555,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
   }
 
   function saveReportToServerQuietly(report: ReportDocument): void {
-    if (isSharedMode.value || !shareApi.saveOwnerServerReport) return
+    if (isSharedMode.value || ownerAuthRequired.value || !shareApi.saveOwnerServerReport) return
     if (typeof globalThis.fetch !== 'function') return
     void shareApi
       .saveOwnerServerReport({
@@ -553,8 +567,11 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       .then((res) => {
         rememberCreatorKey(res.creatorKey)
       })
-      .catch(() => {
-        // Best-effort backup; local persistence already succeeded
+      .catch((err) => {
+        if (err instanceof ShareOwnerAuthError) {
+          ownerAuthRequired.value = true
+          shareWebhookConfigured.value = err.webhookConfigured
+        }
       })
   }
 
@@ -727,13 +744,15 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       pushToast('success', 'Auto-saved to OneDrive', fileName, 2500)
     } catch (err) {
       if (err instanceof ShareOwnerAuthError) {
+        ownerAuthRequired.value = true
+        shareWebhookConfigured.value = err.webhookConfigured
         if (ownerShareStatus.value) {
           ownerShareStatus.value = { ...ownerShareStatus.value, requiresOwnerKey: true }
         }
         pushToast(
           'warning',
-          'Owner Secret required',
-          'Open Share and save your OWNER_SECRET once to authorize OneDrive auto-sync.',
+          'Owner passphrase required',
+          'Enter your OWNER_SECRET to authorize saving and syncing to OneDrive.',
         )
       } else {
         const msg = err instanceof Error ? err.message : 'Failed to push report to OneDrive.'
@@ -1841,10 +1860,12 @@ export function createReportStore(options: ReportStoreOptions = {}) {
         return true
       } catch (err) {
         if (err instanceof ShareOwnerAuthError) {
+          ownerAuthRequired.value = true
+          shareWebhookConfigured.value = err.webhookConfigured
           pushToast(
             'warning',
-            'Owner Secret required',
-            'Open Share and save your OWNER_SECRET once to authorize OneDrive push.',
+            'Owner passphrase required',
+            'Enter your OWNER_SECRET to authorize OneDrive push.',
           )
           return false
         }
@@ -2451,7 +2472,11 @@ export function createReportStore(options: ReportStoreOptions = {}) {
 
       // Always ensure the active report's .xlsx exists in OneDrive on refresh/startup
       void ensureActiveSheetInOneDrive()
-    } catch {
+    } catch (err) {
+      if (err instanceof ShareOwnerAuthError) {
+        ownerAuthRequired.value = true
+        shareWebhookConfigured.value = err.webhookConfigured
+      }
       // Ignore offline/initial sync errors
     } finally {
       isSyncingMyReports = false
@@ -2475,6 +2500,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       return status
     } catch (err) {
       if (err instanceof ShareOwnerAuthError) {
+        ownerAuthRequired.value = true
         shareWebhookConfigured.value = err.webhookConfigured
         ownerShareStatus.value = {
           active: false,
@@ -2513,6 +2539,10 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       pushToast('success', 'Share link ready', 'Anyone with this link can edit this report.')
       return status
     } catch (err) {
+      if (err instanceof ShareOwnerAuthError) {
+        ownerAuthRequired.value = true
+        shareWebhookConfigured.value = err.webhookConfigured
+      }
       const msg = err instanceof Error ? err.message : 'Unable to generate share link.'
       pushToast('error', 'Share failed', msg)
       return null
@@ -2546,6 +2576,10 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       )
       return status
     } catch (err) {
+      if (err instanceof ShareOwnerAuthError) {
+        ownerAuthRequired.value = true
+        shareWebhookConfigured.value = err.webhookConfigured
+      }
       const msg = err instanceof Error ? err.message : 'Unable to regenerate share link.'
       pushToast('error', 'Regenerate failed', msg)
       return null
@@ -2572,6 +2606,10 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       )
       return status
     } catch (err) {
+      if (err instanceof ShareOwnerAuthError) {
+        ownerAuthRequired.value = true
+        shareWebhookConfigured.value = err.webhookConfigured
+      }
       const msg = err instanceof Error ? err.message : 'Unable to update passcode.'
       pushToast('error', 'Passcode update failed', msg)
       return null
@@ -2590,11 +2628,41 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       pushToast('info', 'Share link revoked', 'Shared access has been disabled.')
       return true
     } catch (err) {
+      if (err instanceof ShareOwnerAuthError) {
+        ownerAuthRequired.value = true
+        shareWebhookConfigured.value = err.webhookConfigured
+      }
       const msg = err instanceof Error ? err.message : 'Unable to revoke share link.'
       pushToast('error', 'Revoke failed', msg)
       return false
     } finally {
       locks.isSyncingShare = false
+    }
+  }
+
+  async function unlockOwnerSession(passphrase: string): Promise<boolean> {
+    if (!shareApi.ownerLogin) {
+      ownerAuthRequired.value = false
+      return true
+    }
+    isUnlockingOwner.value = true
+    ownerAuthError.value = null
+    try {
+      const res = await shareApi.ownerLogin(passphrase)
+      ownerAuthRequired.value = false
+      ownerAuthError.value = null
+      if (typeof res.webhookConfigured === 'boolean') {
+        shareWebhookConfigured.value = res.webhookConfigured
+      }
+      await syncMyReportsFromServer()
+      await fetchShareStatus()
+      return true
+    } catch (err) {
+      ownerAuthRequired.value = true
+      ownerAuthError.value = err instanceof Error ? err.message : 'Incorrect owner passphrase.'
+      return false
+    } finally {
+      isUnlockingOwner.value = false
     }
   }
 
@@ -2724,6 +2792,9 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     effectiveSheetViewUrl,
     ownerShareStatus,
     reportShareStatuses,
+    ownerAuthRequired,
+    ownerAuthError,
+    isUnlockingOwner,
     ownerKey,
     jiraSession,
     jiraTickets,
@@ -2759,6 +2830,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     syncToOneDrive,
     updateOneDriveConfig,
     setOwnerKey,
+    unlockOwnerSession,
     loadSharedReport,
     unlockSharedReport,
     syncSharedReport,

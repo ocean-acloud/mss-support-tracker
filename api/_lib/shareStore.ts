@@ -90,7 +90,9 @@ export function resetLocalFallbackForTest(): void {
   memoryFallbackStore = null
 }
 export const SHARE_AUTH_COOKIE = 'mss_share_auth'
+export const OWNER_AUTH_COOKIE = 'mss_owner_auth'
 export const CREATOR_COOKIE = 'mss_creator_key'
+const MAX_JSON_BODY_BYTES = 2 * 1024 * 1024
 const CREATOR_KEY_PATTERN = /^ck_[A-Za-z0-9_-]{20,80}$/
 const MAX_PASSCODE_ATTEMPTS = 5
 const PASSCODE_LOCKOUT_MS = 5 * 60 * 1000
@@ -1293,8 +1295,14 @@ export async function readJsonBody<T = Record<string, unknown>>(req: IncomingMes
   }
 
   const chunks: Buffer[] = []
+  let totalBytes = 0
   for await (const chunk of req) {
-    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk)
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
+    totalBytes += buf.length
+    if (totalBytes > MAX_JSON_BODY_BYTES) {
+      throw new Error('Request payload exceeds maximum allowed size (2 MB).')
+    }
+    chunks.push(buf)
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim()
   if (!raw) return {} as T
@@ -1625,14 +1633,100 @@ export function mergeSharedReports(params: {
   }
 }
 
-export function verifyOwnerAccess(req: IncomingMessage): boolean {
+export function isOwnerAuthConfigured(): boolean {
+  return Boolean(process.env.OWNER_SECRET?.trim())
+}
+
+function signOwnerAuthCookie(secret: string): string {
+  return createHmac('sha256', secret).update('mss-owner-session-v1').digest('base64url')
+}
+
+export function verifyOwnerPassphrase(candidate: string): boolean {
   const expected = process.env.OWNER_SECRET?.trim()
   if (!expected) return true
-  const rawHeader = req.headers['x-owner-key']
-  const provided = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader
-  if (!provided) return false
-  const a = Buffer.from(provided.trim(), 'utf8')
+  const trimmed = candidate.trim()
+  if (!trimmed) return false
+  const a = Buffer.from(trimmed, 'utf8')
   const b = Buffer.from(expected, 'utf8')
   if (a.length !== b.length) return false
   return timingSafeEqual(a, b)
+}
+
+export function setOwnerAuthCookie(req: IncomingMessage, res: ServerResponse): void {
+  const secret = process.env.OWNER_SECRET?.trim()
+  if (!secret) return
+  const sig = signOwnerAuthCookie(secret)
+  const parts = [
+    `${OWNER_AUTH_COOKIE}=${encodeURIComponent(sig)}`,
+    'Path=/api/share',
+    'HttpOnly',
+    'SameSite=Strict',
+    'Max-Age=2592000',
+  ]
+  if (isHttpsRequest(req)) {
+    parts.push('Secure')
+  }
+  appendSetCookie(res, parts.join('; '))
+}
+
+export function clearOwnerAuthCookie(req: IncomingMessage, res: ServerResponse): void {
+  const parts = [
+    `${OWNER_AUTH_COOKIE}=`,
+    'Path=/api/share',
+    'HttpOnly',
+    'SameSite=Strict',
+    'Max-Age=0',
+  ]
+  if (isHttpsRequest(req)) {
+    parts.push('Secure')
+  }
+  appendSetCookie(res, parts.join('; '))
+}
+
+export function verifyOwnerAccess(req: IncomingMessage): boolean {
+  const expected = process.env.OWNER_SECRET?.trim()
+  if (!expected) return true
+
+  const rawHeader = req.headers['x-owner-key']
+  const providedHeader = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader
+  if (typeof providedHeader === 'string' && providedHeader.trim()) {
+    const a = Buffer.from(providedHeader.trim(), 'utf8')
+    const b = Buffer.from(expected, 'utf8')
+    if (a.length === b.length && timingSafeEqual(a, b)) return true
+  }
+
+  const cookies = parseCookies(req)
+  const cookieSig = cookies[OWNER_AUTH_COOKIE]
+  if (cookieSig) {
+    const expectedSig = signOwnerAuthCookie(expected)
+    const a = Buffer.from(cookieSig, 'utf8')
+    const b = Buffer.from(expectedSig, 'utf8')
+    if (a.length === b.length && timingSafeEqual(a, b)) return true
+  }
+
+  return false
+}
+
+export function verifySameOrigin(req: IncomingMessage): boolean {
+  const rawOrigin = req.headers.origin
+  const origin = (Array.isArray(rawOrigin) ? rawOrigin[0] : rawOrigin || '').trim()
+  if (!origin) return true
+  const rawHost = req.headers['x-forwarded-host'] || req.headers.host
+  const host = (Array.isArray(rawHost) ? rawHost[0] : rawHost || '').split(',')[0].trim().toLowerCase()
+  if (!host) return true
+  try {
+    return new URL(origin).host.toLowerCase() === host
+  } catch {
+    return false
+  }
+}
+
+export function sanitizeSafeFileName(raw: string | undefined): string {
+  const trimmed = (raw ?? '').trim()
+  if (!trimmed) return ''
+  const base = trimmed.replace(/\\/g, '/').split('/').pop() ?? ''
+  if (!base || base === '.' || base === '..' || base.includes('..')) return ''
+  const cleaned = base.replace(/[<>:"/\\|?*\x00-\x1F]/g, '').trim()
+  if (!cleaned || !/\.xlsx$/i.test(cleaned)) return ''
+  return cleaned
 }

@@ -3,30 +3,42 @@ import {
   buildFileDeletedCallbackUrl,
   buildServerReportExcel,
   buildSheetLinkCallbackUrl,
+  checkIpRateLimit,
+  clearOwnerAuthCookie,
+  clearPasscodeFailures,
   deleteShareRecord,
   generateSessionSecret,
   generateShareToken,
+  getClientIp,
   getEffectiveDefaultSheetViewUrl,
+  getPasscodeLockStatus,
   getServerTeamsWebhook,
   getShareRecordByReportId,
   hashPasscode,
   isCreatorOfRecord,
+  isOwnerAuthConfigured,
   isRedisConfigured,
   isValidSheetFileUrl,
   listDeletedReportsForCreator,
   listReportsForCreator,
   readJsonBody,
   recordDeletedReportTombstone,
+  recordPasscodeFailure,
   registerReportForCreator,
   resolveCreatorIdentity,
   resolvePublicAppOrigin,
+  sanitizeSafeFileName,
   saveShareRecord,
   sendJson,
   setCreatorDefaultSheetViewUrl,
   setLocalServerTeamsWebhook,
+  setOwnerAuthCookie,
   setShareAuthCookie,
   triggerHiddenTeamsWebhook,
   triggerHiddenTeamsWebhookDelete,
+  verifyOwnerAccess,
+  verifyOwnerPassphrase,
+  verifySameOrigin,
   type ShareRecord,
   type SharedReportPayload,
 } from '../_lib/shareStore.js'
@@ -34,6 +46,8 @@ import {
 interface ManageRequestBody {
   action?:
     | 'status'
+    | 'ownerLogin'
+    | 'ownerLogout'
     | 'listMyReports'
     | 'saveReport'
     | 'ensureSheet'
@@ -48,6 +62,7 @@ interface ManageRequestBody {
   reportId?: string
   report?: SharedReportPayload
   passcode?: string
+  passphrase?: string
   defaultSheetViewUrl?: string
   webhookUrl?: string
   folderPath?: string
@@ -121,20 +136,96 @@ async function handleManageRequest(req: IncomingMessage, res: ServerResponse): P
     return
   }
 
+  if (!verifySameOrigin(req)) {
+    sendJson(res, 403, { error: 'Cross-origin request denied.' })
+    return
+  }
+
+  const rate = checkIpRateLimit(req)
+  if (!rate.allowed) {
+    res.setHeader('Retry-After', String(rate.retryAfterSeconds))
+    sendJson(res, 429, {
+      error: `Too many requests. Try again in ${rate.retryAfterSeconds} seconds.`,
+    })
+    return
+  }
+
   let body: ManageRequestBody
   try {
     body = await readJsonBody<ManageRequestBody>(req)
-  } catch {
-    sendJson(res, 400, { error: 'Invalid JSON request body.' })
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Invalid JSON request body.'
+    sendJson(res, message.includes('maximum allowed size') ? 413 : 400, { error: message })
     return
   }
 
   const webhook = await getServerTeamsWebhook()
   const webhookConfigured = Boolean(webhook)
+  const action = body.action
+  const clientIp = getClientIp(req)
+
+  if (action === 'ownerLogout') {
+    clearOwnerAuthCookie(req, res)
+    sendJson(res, 200, { ok: true })
+    return
+  }
+
+  if (action === 'ownerLogin') {
+    if (!isOwnerAuthConfigured()) {
+      sendJson(res, 200, { ok: true, authenticated: true, webhookConfigured })
+      return
+    }
+    const lockStatus = await getPasscodeLockStatus('__owner__', clientIp)
+    if (lockStatus.locked) {
+      res.setHeader('Retry-After', String(lockStatus.retryAfterSeconds))
+      sendJson(res, 429, {
+        error: `Too many failed attempts. Try again in ${Math.ceil(lockStatus.retryAfterSeconds / 60)} minute(s).`,
+        requiresOwnerAuth: true,
+      })
+      return
+    }
+    const candidate = typeof body.passphrase === 'string' ? body.passphrase : ''
+    if (!verifyOwnerPassphrase(candidate)) {
+      const failure = await recordPasscodeFailure('__owner__', clientIp)
+      if (failure.locked) {
+        res.setHeader('Retry-After', String(failure.retryAfterSeconds))
+        sendJson(res, 429, {
+          error: 'Too many failed attempts. Locked for 5 minutes.',
+          requiresOwnerAuth: true,
+        })
+        return
+      }
+      sendJson(res, 401, {
+        error: `Incorrect owner passphrase (${failure.remainingAttempts} attempt${failure.remainingAttempts === 1 ? '' : 's'} remaining).`,
+        requiresOwnerAuth: true,
+        webhookConfigured,
+      })
+      return
+    }
+    await clearPasscodeFailures('__owner__', clientIp)
+    setOwnerAuthCookie(req, res)
+    sendJson(res, 200, { ok: true, authenticated: true, webhookConfigured })
+    return
+  }
+
+  if (!verifyOwnerAccess(req)) {
+    sendJson(res, 401, {
+      error: 'Owner authentication required.',
+      requiresOwnerAuth: true,
+      requiresOwnerKey: true,
+      webhookConfigured,
+    })
+    return
+  }
+
+  const safeRequestedFileName = sanitizeSafeFileName(body.fileName)
+  const sanitizedBody: ManageRequestBody = {
+    ...body,
+    fileName: safeRequestedFileName || undefined,
+  }
   const identity = resolveCreatorIdentity(req, res, body.jiraIdentity)
   const origin = resolvePublicAppOrigin(req, body.clientOrigin)
   const deleteCallbackUrl = await buildFileDeletedCallbackUrl(origin)
-  const action = body.action
 
   if (action === 'listMyReports') {
     const records = await listReportsForCreator(identity)
@@ -238,7 +329,7 @@ async function handleManageRequest(req: IncomingMessage, res: ServerResponse): P
     }
 
     const resolvedFileName =
-      (body.fileName && body.fileName.trim()) ||
+      safeRequestedFileName ||
       buildServerReportExcel(targetReport).fileName
 
     if (!existing) {
@@ -272,7 +363,7 @@ async function handleManageRequest(req: IncomingMessage, res: ServerResponse): P
       const callbackUrl = await buildSheetLinkCallbackUrl(origin, reportId)
       const result = await syncExcelToWebhookBestEffort(
         targetReport,
-        { ...body, fileName: resolvedFileName },
+        { ...sanitizedBody, fileName: resolvedFileName },
         callbackUrl,
       )
       sendJson(res, 200, {
@@ -303,7 +394,7 @@ async function handleManageRequest(req: IncomingMessage, res: ServerResponse): P
     const nowIso = new Date().toISOString()
     const cleanSheetUrl = isValidSheetFileUrl(body.report.sheetViewUrl) || undefined
     const resolvedFileName =
-      (body.fileName && body.fileName.trim()) ||
+      safeRequestedFileName ||
       buildServerReportExcel(body.report).fileName
     const nextRecord: ShareRecord = existing
       ? {
@@ -349,7 +440,7 @@ async function handleManageRequest(req: IncomingMessage, res: ServerResponse): P
     if (webhookConfigured && !body.skipOneDriveFlow) {
       try {
         const callbackUrl = await buildSheetLinkCallbackUrl(origin, reportId)
-        const result = await syncExcelToWebhookBestEffort(nextRecord.report, body, callbackUrl)
+        const result = await syncExcelToWebhookBestEffort(nextRecord.report, sanitizedBody, callbackUrl)
         if (
           result.synced &&
           previousFileName &&
@@ -397,7 +488,7 @@ async function handleManageRequest(req: IncomingMessage, res: ServerResponse): P
   if (action === 'deleteReport') {
     const targetFileName =
       existing?.lastSyncedFileName ||
-      (existing ? buildServerReportExcel(existing.report).fileName : (body.fileName || '').trim())
+      (existing ? buildServerReportExcel(existing.report).fileName : safeRequestedFileName)
     await recordDeletedReportTombstone(reportId, creatorHash, jiraOwnerHash)
     await deleteShareRecord(reportId)
     let deletedInOneDrive = false
@@ -440,7 +531,7 @@ async function handleManageRequest(req: IncomingMessage, res: ServerResponse): P
     }
     const cleanSheetUrl = isValidSheetFileUrl(body.report.sheetViewUrl) || undefined
     const resolvedFileName =
-      (body.fileName && body.fileName.trim()) ||
+      safeRequestedFileName ||
       buildServerReportExcel(body.report).fileName
 
     if (existing && !existing.revoked && existing.token) {
@@ -466,7 +557,7 @@ async function handleManageRequest(req: IncomingMessage, res: ServerResponse): P
       if (webhookConfigured) {
         try {
           const callbackUrl = await buildSheetLinkCallbackUrl(origin, reportId)
-          const resSync = await syncExcelToWebhookBestEffort(updatedExisting.report, body, callbackUrl)
+          const resSync = await syncExcelToWebhookBestEffort(updatedExisting.report, sanitizedBody, callbackUrl)
           if (
             resSync.synced &&
             previousFileName &&
@@ -519,7 +610,7 @@ async function handleManageRequest(req: IncomingMessage, res: ServerResponse): P
     if (webhookConfigured) {
       try {
         const callbackUrl = await buildSheetLinkCallbackUrl(origin, reportId)
-        await syncExcelToWebhookBestEffort(nextRecord.report, body, callbackUrl)
+        await syncExcelToWebhookBestEffort(nextRecord.report, sanitizedBody, callbackUrl)
       } catch {
         // Non-fatal initial sync
       }
@@ -546,7 +637,7 @@ async function handleManageRequest(req: IncomingMessage, res: ServerResponse): P
     const sourceReport = body.report ?? existing!.report
     const cleanSheetUrl = isValidSheetFileUrl(sourceReport.sheetViewUrl) || undefined
     const resolvedFileName =
-      (body.fileName && body.fileName.trim()) ||
+      safeRequestedFileName ||
       buildServerReportExcel(sourceReport).fileName
     const nowIso = new Date().toISOString()
     const prevToken = existing?.token
@@ -576,7 +667,7 @@ async function handleManageRequest(req: IncomingMessage, res: ServerResponse): P
     if (webhookConfigured) {
       try {
         const callbackUrl = await buildSheetLinkCallbackUrl(origin, reportId)
-        const resSync = await syncExcelToWebhookBestEffort(nextRecord.report, body, callbackUrl)
+        const resSync = await syncExcelToWebhookBestEffort(nextRecord.report, sanitizedBody, callbackUrl)
         if (
           resSync.synced &&
           previousFileName &&

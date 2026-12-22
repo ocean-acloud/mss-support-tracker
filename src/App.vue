@@ -81,13 +81,35 @@ const isOneDriveDialogOpen = ref(false)
 const isReportSettingsOpen = ref(false)
 const isShareDialogOpen = ref(false)
 const passcodeAttempt = ref('')
+const ownerPassphraseAttempt = ref('')
 const recordToDelete = ref<SupportRecord | null>(null)
+
+const isMainPageExtensionReady = computed(
+  () =>
+    store.isSharedMode.value ||
+    (store.jiraSession.value.status === 'connected' &&
+      Boolean(store.jiraSession.value.fromExtension)),
+)
+
+const isMainPageLocked = computed(
+  () =>
+    !store.isSharedMode.value &&
+    (!isMainPageExtensionReady.value || store.ownerAuthRequired.value),
+)
 
 async function submitSharedPasscode() {
   if (!passcodeAttempt.value.trim()) return
   const ok = await store.unlockSharedReport(passcodeAttempt.value)
   if (ok) {
     passcodeAttempt.value = ''
+  }
+}
+
+async function submitOwnerPassphrase() {
+  if (!ownerPassphraseAttempt.value.trim()) return
+  const ok = await store.unlockOwnerSession(ownerPassphraseAttempt.value)
+  if (ok) {
+    ownerPassphraseAttempt.value = ''
   }
 }
 
@@ -288,6 +310,7 @@ function handleOpenSharedSheet() {
       :share-status="store.shareStatus.value"
       :share-version="store.shareVersion.value"
       :effective-sheet-view-url="store.effectiveSheetViewUrl.value"
+      :is-main-page-locked="isMainPageLocked"
       @select-space="store.selectSpace"
       @select-client="store.selectClient"
       @open-report-settings="isReportSettingsOpen = true"
@@ -301,7 +324,7 @@ function handleOpenSharedSheet() {
     />
 
     <JiraSessionBanner
-      v-if="!store.isSharedMode.value"
+      v-if="!store.isSharedMode.value && !isMainPageLocked"
       :session="store.jiraSession.value"
       :is-fetching="store.locks.isFetchingJira"
       :is-loading-more="store.isLoadingMoreJira.value"
@@ -321,7 +344,82 @@ function handleOpenSharedSheet() {
       ]"
     >
       <div
-        v-if="store.isSharedMode.value && store.shareStatus.value === 'loading'"
+        v-if="!store.isSharedMode.value && (store.jiraSession.value.status === 'idle' || store.jiraSession.value.status === 'checking')"
+        class="mx-auto max-w-md rounded-lg border border-slate-200 bg-white p-8 text-center"
+      >
+        <p class="text-sm font-medium text-slate-800">Verifying Jira browser extension...</p>
+      </div>
+
+      <div
+        v-else-if="!store.isSharedMode.value && !isMainPageExtensionReady"
+        class="mx-auto max-w-lg rounded-lg border border-amber-200 bg-white p-8 text-center"
+      >
+        <h2 class="text-base font-semibold text-slate-900">
+          Jira Browser Extension Required
+        </h2>
+        <p class="mt-2 text-sm text-slate-600">
+          Access to the main workspace requires the <span class="font-medium text-slate-800">MSS Jira Session Bridge</span> extension
+          and an active signed-in Jira Cloud session in this browser.
+        </p>
+        <p
+          v-if="store.jiraSession.value.message"
+          class="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800"
+        >
+          {{ store.jiraSession.value.message }}
+        </p>
+        <div class="mt-5 flex justify-center gap-2">
+          <button
+            type="button"
+            :disabled="store.locks.isFetchingJira"
+            class="inline-flex h-9 items-center justify-center rounded-md bg-indigo-600 px-3.5 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+            @click="store.refreshJiraTickets"
+          >
+            Retry Connection
+          </button>
+        </div>
+      </div>
+
+      <div
+        v-else-if="!store.isSharedMode.value && store.ownerAuthRequired.value"
+        class="mx-auto max-w-md rounded-lg border border-slate-200 bg-white p-6"
+      >
+        <h2 class="text-base font-semibold text-slate-900">
+          Owner Passphrase Required
+        </h2>
+        <p class="mt-1 text-xs text-slate-500">
+          Enter your server <span class="font-mono font-medium text-slate-700">OWNER_SECRET</span> once per browser to authorize saving reports and syncing to OneDrive.
+        </p>
+
+        <form class="mt-4 space-y-3" @submit.prevent="submitOwnerPassphrase">
+          <input
+            v-model="ownerPassphraseAttempt"
+            type="password"
+            autocomplete="current-password"
+            placeholder="Enter owner passphrase..."
+            class="block h-9 w-full rounded-md border border-slate-300 px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+          />
+
+          <p
+            v-if="store.ownerAuthError.value"
+            class="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700"
+          >
+            {{ store.ownerAuthError.value }}
+          </p>
+
+          <div class="flex justify-end gap-2">
+            <button
+              type="submit"
+              :disabled="!ownerPassphraseAttempt.trim() || store.isUnlockingOwner.value"
+              class="inline-flex h-9 items-center justify-center rounded-md bg-indigo-600 px-3.5 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+            >
+              {{ store.isUnlockingOwner.value ? 'Verifying...' : 'Unlock Workspace' }}
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <div
+        v-else-if="store.isSharedMode.value && store.shareStatus.value === 'loading'"
         class="mx-auto max-w-md rounded-lg border border-slate-200 bg-white p-8 text-center"
       >
         <p class="text-sm font-medium text-slate-800">Loading shared report...</p>

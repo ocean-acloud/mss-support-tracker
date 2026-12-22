@@ -21,6 +21,7 @@ import {
   triggerHiddenTeamsWebhook,
   triggerHiddenTeamsWebhookDelete,
   verifyPasscode,
+  verifySameOrigin,
   verifyShareAuthCookie,
   type SharedReportPayload,
 } from '../_lib/shareStore.js'
@@ -89,6 +90,10 @@ async function handleShareRequest(req: IncomingMessage, res: ServerResponse): Pr
 
   // POST /api/share?token=... verifies passcode & sets persistent HttpOnly; SameSite=Strict cookie
   if (req.method === 'POST') {
+    if (!verifySameOrigin(req)) {
+      sendJson(res, 403, { error: 'Cross-origin request denied.' })
+      return
+    }
     let body: PostAuthBody
     try {
       body = await readJsonBody<PostAuthBody>(req)
@@ -242,6 +247,10 @@ async function handleShareRequest(req: IncomingMessage, res: ServerResponse): Pr
   }
 
   if (req.method === 'PUT') {
+    if (!verifySameOrigin(req)) {
+      sendJson(res, 403, { error: 'Cross-origin request denied.' })
+      return
+    }
     let body: PutShareBody
     try {
       body = await readJsonBody<PutShareBody>(req)
@@ -271,15 +280,16 @@ async function handleShareRequest(req: IncomingMessage, res: ServerResponse): Pr
           id: record.reportId,
           updatedAt: nowIso,
         }
-    // Preserve owner's sheetViewUrl when guests PUT updates without permission to alter it
+    // Guests cannot rename report metadata or overwrite arbitrary OneDrive filenames
     if (!hasCreatorBypass) {
-      resolvedReport.sheetViewUrl = record.report.sheetViewUrl || resolvedReport.sheetViewUrl || undefined
+      resolvedReport.clientName = record.report.clientName
+      resolvedReport.reportPeriod = record.report.reportPeriod
+      resolvedReport.title = record.report.title
+      resolvedReport.sheetViewUrl = record.report.sheetViewUrl || undefined
     }
 
     const previousFileName = record.lastSyncedFileName?.trim() || ''
-    const resolvedFileName =
-      (body.fileName && body.fileName.trim()) ||
-      buildServerReportExcel(resolvedReport).fileName
+    const resolvedFileName = buildServerReportExcel(resolvedReport).fileName
     const nextVersion = record.version + 1
     const nextRecord = {
       ...record,

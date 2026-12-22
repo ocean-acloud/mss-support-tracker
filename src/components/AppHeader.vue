@@ -40,6 +40,7 @@ const props = defineProps<{
   shareStatus?: 'idle' | 'loading' | 'passcode_required' | 'active' | 'revoked' | 'error'
   shareVersion?: number
   effectiveSheetViewUrl?: string
+  isMainPageLocked?: boolean
 }>()
 
 const sharedPillText = computed(() => {
@@ -97,11 +98,15 @@ const emit = defineEmits<{
           </div>
         </div>
 
-        <span class="hidden h-6 w-px bg-slate-200 sm:inline-block" aria-hidden="true" />
+        <span v-if="!isMainPageLocked" class="hidden h-6 w-px bg-slate-200 sm:inline-block" aria-hidden="true" />
 
         <!-- Shared Mode Pill OR Owner Space & Company Comboboxes -->
         <div
-          v-if="isSharedMode"
+          v-if="isMainPageLocked"
+          class="hidden"
+        />
+        <div
+          v-else-if="isSharedMode"
           class="flex flex-wrap items-center gap-2"
         >
           <span
@@ -200,7 +205,7 @@ const emit = defineEmits<{
         </div>
 
         <a
-          v-if="(!isSharedMode || shareStatus === 'active') && effectiveSheetViewUrl && !isGloballyLocked"
+          v-if="!isMainPageLocked && (!isSharedMode || shareStatus === 'active') && effectiveSheetViewUrl && !isGloballyLocked"
           :href="effectiveSheetViewUrl"
           target="_blank"
           rel="noopener noreferrer"
@@ -213,7 +218,7 @@ const emit = defineEmits<{
         </a>
 
         <button
-          v-else-if="!isSharedMode || shareStatus === 'active'"
+          v-else-if="!isMainPageLocked && (!isSharedMode || shareStatus === 'active')"
           type="button"
           :disabled="isGloballyLocked"
           class="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-600 disabled:cursor-not-allowed disabled:opacity-50"
@@ -225,7 +230,7 @@ const emit = defineEmits<{
         </button>
 
         <button
-          v-if="!isSharedMode"
+          v-if="!isMainPageLocked && !isSharedMode"
           type="button"
           :disabled="isGloballyLocked"
           class="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-600 disabled:cursor-not-allowed disabled:opacity-50"
@@ -235,7 +240,7 @@ const emit = defineEmits<{
           <span>{{ isShareActive ? 'Shared' : 'Share' }}</span>
         </button>
 
-        <Menu v-if="!isSharedMode || shareStatus === 'active'" as="div" class="relative inline-block text-left">
+        <Menu v-if="!isMainPageLocked && (!isSharedMode || shareStatus === 'active')" as="div" class="relative inline-block text-left">
           <MenuButton
             :disabled="isGloballyLocked || isEditingRecord"
             class="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-indigo-600 focus:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50"
@@ -315,7 +320,7 @@ const emit = defineEmits<{
         </Menu>
 
         <button
-          v-if="!isSharedMode || shareStatus === 'active'"
+          v-if="!isMainPageLocked && (!isSharedMode || shareStatus === 'active')"
           type="button"
           :disabled="isGloballyLocked || isEditingRecord"
           class="inline-flex h-9 items-center justify-center gap-1.5 rounded-md bg-indigo-600 px-3.5 text-sm font-medium text-white transition hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-600 focus:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50"

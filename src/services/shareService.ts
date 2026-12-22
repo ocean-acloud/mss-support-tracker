@@ -118,6 +118,39 @@ async function parseErrorBody(
   }
 }
 
+export async function ownerLogin(
+  passphrase: string,
+  fetchFn: typeof fetch = globalThis.fetch,
+): Promise<{ ok: boolean; webhookConfigured?: boolean }> {
+  const res = await fetchFn('/api/share/manage', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'ownerLogin',
+      passphrase,
+      clientOrigin: getClientOrigin(),
+    }),
+  })
+  if (!res.ok) {
+    const info = await parseErrorBody(res, `Owner authentication failed (HTTP ${res.status}).`)
+    if (res.status === 401) {
+      throw new ShareOwnerAuthError(info.error, Boolean(info.webhookConfigured))
+    }
+    throw new Error(info.error)
+  }
+  return (await res.json()) as { ok: boolean; webhookConfigured?: boolean }
+}
+
+export async function ownerLogout(fetchFn: typeof fetch = globalThis.fetch): Promise<void> {
+  await fetchFn('/api/share/manage', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'ownerLogout', clientOrigin: getClientOrigin() }),
+  }).catch(() => {})
+}
+
 export async function listMyServerReports(
   params: { creatorKey?: string; jiraIdentity?: string } = {},
   fetchFn: typeof fetch = globalThis.fetch,
@@ -139,6 +172,10 @@ export async function listMyServerReports(
       clientOrigin: getClientOrigin(),
     }),
   })
+  if (res.status === 401) {
+    const info = await parseErrorBody(res, 'Owner authentication required.')
+    throw new ShareOwnerAuthError(info.error, Boolean(info.webhookConfigured))
+  }
   if (!res.ok) {
     const info = await parseErrorBody(res, `Failed to load your reports (HTTP ${res.status}).`)
     throw new Error(info.error)
@@ -175,6 +212,10 @@ export async function ensureOwnerServerSheet(
       clientOrigin: getClientOrigin(),
     }),
   })
+  if (res.status === 401) {
+    const info = await parseErrorBody(res, 'Owner authentication required.')
+    throw new ShareOwnerAuthError(info.error, Boolean(info.webhookConfigured))
+  }
   if (!res.ok) {
     const info = await parseErrorBody(res, `Failed to ensure OneDrive sheet (HTTP ${res.status}).`)
     throw new Error(info.error)
@@ -226,6 +267,10 @@ export async function saveOwnerServerReport(
       clientOrigin: getClientOrigin(),
     }),
   })
+  if (res.status === 401) {
+    const info = await parseErrorBody(res, 'Owner authentication required.')
+    throw new ShareOwnerAuthError(info.error, Boolean(info.webhookConfigured))
+  }
   if (!res.ok) {
     const info = await parseErrorBody(res, `Failed to save report (HTTP ${res.status}).`)
     throw new Error(info.error)
@@ -249,6 +294,10 @@ export async function deleteOwnerServerReport(
       clientOrigin: getClientOrigin(),
     }),
   })
+  if (res.status === 401) {
+    const info = await parseErrorBody(res, 'Owner authentication required.')
+    throw new ShareOwnerAuthError(info.error, Boolean(info.webhookConfigured))
+  }
   if (!res.ok) {
     const info = await parseErrorBody(res, `Failed to delete report (HTTP ${res.status}).`)
     throw new Error(info.error)
@@ -306,6 +355,10 @@ export async function createShareLink(
       ...(artifact ?? {}),
     }),
   })
+  if (res.status === 401) {
+    const info = await parseErrorBody(res, 'Owner authentication required.')
+    throw new ShareOwnerAuthError(info.error, Boolean(info.webhookConfigured))
+  }
   if (!res.ok) {
     const info = await parseErrorBody(res, `Failed to create share link (HTTP ${res.status}).`)
     throw new Error(info.error)
@@ -335,6 +388,10 @@ export async function regenerateShareLink(
       ...(artifact ?? {}),
     }),
   })
+  if (res.status === 401) {
+    const info = await parseErrorBody(res, 'Owner authentication required.')
+    throw new ShareOwnerAuthError(info.error, Boolean(info.webhookConfigured))
+  }
   if (!res.ok) {
     const info = await parseErrorBody(res, `Failed to regenerate share link (HTTP ${res.status}).`)
     throw new Error(info.error)
@@ -354,6 +411,10 @@ export async function updateSharePasscode(
     headers: ownerHeaders(ownerKey),
     body: JSON.stringify({ action: 'setPasscode', reportId, passcode }),
   })
+  if (res.status === 401) {
+    const info = await parseErrorBody(res, 'Owner authentication required.')
+    throw new ShareOwnerAuthError(info.error, Boolean(info.webhookConfigured))
+  }
   if (!res.ok) {
     const info = await parseErrorBody(res, `Failed to update passcode (HTTP ${res.status}).`)
     throw new Error(info.error)
@@ -372,6 +433,10 @@ export async function revokeShareLink(
     headers: ownerHeaders(ownerKey),
     body: JSON.stringify({ action: 'revoke', reportId }),
   })
+  if (res.status === 401) {
+    const info = await parseErrorBody(res, 'Owner authentication required.')
+    throw new ShareOwnerAuthError(info.error, Boolean(info.webhookConfigured))
+  }
   if (!res.ok) {
     const info = await parseErrorBody(res, `Failed to revoke share link (HTTP ${res.status}).`)
     throw new Error(info.error)
@@ -393,6 +458,10 @@ export async function setDefaultServerSheetViewUrl(
       jiraIdentity: params.jiraIdentity,
     }),
   })
+  if (res.status === 401) {
+    const info = await parseErrorBody(res, 'Owner authentication required.')
+    throw new ShareOwnerAuthError(info.error, Boolean(info.webhookConfigured))
+  }
   if (!res.ok) {
     const info = await parseErrorBody(res, `Failed to save OneDrive sheet link (HTTP ${res.status}).`)
     throw new Error(info.error)
