@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   buildServerReportExcel,
+  buildSheetLinkCallbackUrl,
   checkIpRateLimit,
   clearPasscodeFailures,
   clearShareAuthCookie,
@@ -13,6 +14,7 @@ import {
   readCreatorHashOnly,
   readJsonBody,
   recordPasscodeFailure,
+  resolvePublicAppOrigin,
   saveShareRecord,
   sendJson,
   setShareAuthCookie,
@@ -216,12 +218,17 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       resolvedReport.sheetViewUrl = record.report.sheetViewUrl || resolvedReport.sheetViewUrl || undefined
     }
 
+    const resolvedFileName =
+      (body.fileName && body.fileName.trim()) ||
+      record.lastSyncedFileName ||
+      buildServerReportExcel(resolvedReport).fileName
     const nextVersion = record.version + 1
     const nextRecord = {
       ...record,
       version: nextVersion,
       report: resolvedReport,
       updatedAt: nowIso,
+      lastSyncedFileName: resolvedFileName,
     }
     await saveShareRecord(nextRecord)
 
@@ -230,12 +237,15 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     let flowMessage: string | undefined
     if (webhookConfigured && !body.skipOneDriveFlow) {
       try {
+        const origin = resolvePublicAppOrigin(req)
+        const callbackUrl = await buildSheetLinkCallbackUrl(origin, record.reportId)
         const serverExcel = buildServerReportExcel(nextRecord.report)
         const flowResult = await triggerHiddenTeamsWebhook({
           report: nextRecord.report,
-          fileName: body.fileName || serverExcel.fileName,
+          fileName: resolvedFileName,
           excelBase64: isVersionBehind || !body.excelBase64 ? serverExcel.excelBase64 : body.excelBase64,
           totalTime: serverExcel.totalTime,
+          callbackUrl,
         })
         syncedToFlow = flowResult.synced
         flowMessage = flowResult.message

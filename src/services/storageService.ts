@@ -12,7 +12,7 @@ export interface PersistedAppState {
   jiraDateRange?: JiraDateRange
   defaultSheetViewUrl?: string
   cachedJiraSiteUrl?: string
-  cachedJiraCompanies?: string[]
+  cachedJiraCompaniesV2?: string[]
   reports: ReportDocument[]
   oneDriveConfig: OneDriveConfig
 }
@@ -95,18 +95,19 @@ export function loadPersistedState(storage: Storage | undefined = globalThis.loc
       return createFallbackPersistedState()
     }
 
-    const validReportsRaw = parsed.reports.filter(isValidReport).map((rep) => ({
-      ...rep,
-      sheetViewUrl:
-        typeof rep.sheetViewUrl === 'string' && /^https:\/\/.+/i.test(rep.sheetViewUrl.trim())
-          ? rep.sheetViewUrl.trim()
-          : undefined,
-      records: rep.records.map((rec) => ({
-        ...rec,
-        serviceType: typeof rec.serviceType === 'string' ? rec.serviceType : '',
-        subCategory: typeof rec.subCategory === 'string' ? rec.subCategory : '',
-      })),
-    }))
+    const validReportsRaw = parsed.reports.filter(isValidReport).map((rep) => {
+      const rawUrl = typeof rep.sheetViewUrl === 'string' ? rep.sheetViewUrl.trim() : ''
+      const isValidFileUrl = /^https:\/\/.+/i.test(rawUrl) && !/\/:f:\//i.test(rawUrl)
+      return {
+        ...rep,
+        sheetViewUrl: isValidFileUrl ? rawUrl : undefined,
+        records: rep.records.map((rec) => ({
+          ...rec,
+          serviceType: typeof rec.serviceType === 'string' ? rec.serviceType : '',
+          subCategory: typeof rec.subCategory === 'string' ? rec.subCategory : '',
+        })),
+      }
+    })
     if (validReportsRaw.length === 0) {
       return createFallbackPersistedState()
     }
@@ -146,8 +147,8 @@ export function loadPersistedState(storage: Storage | undefined = globalThis.loc
         ? parsed.cachedJiraSiteUrl.trim()
         : undefined
 
-    const cachedJiraCompanies = Array.isArray(parsed.cachedJiraCompanies)
-      ? parsed.cachedJiraCompanies
+    const cachedJiraCompaniesV2 = Array.isArray(parsed.cachedJiraCompaniesV2)
+      ? parsed.cachedJiraCompaniesV2
           .filter((c): c is string => typeof c === 'string' && Boolean(c.trim()))
           .map((c) => c.trim())
       : undefined
@@ -173,7 +174,7 @@ export function loadPersistedState(storage: Storage | undefined = globalThis.loc
       jiraDateRange,
       defaultSheetViewUrl,
       cachedJiraSiteUrl,
-      cachedJiraCompanies,
+      cachedJiraCompaniesV2,
       reports: validReports,
       oneDriveConfig,
     }

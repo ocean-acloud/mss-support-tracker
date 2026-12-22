@@ -520,4 +520,44 @@ describe('useReportStore', () => {
     expect(store3.reports.value.map((r) => r.clientName)).toEqual(['Company Alpha', 'Company Beta'])
     store3.dispose()
   })
+
+  it('rejects :f: folder links, accepts :x: file links, and removes reports deleted in OneDrive', async () => {
+    const storage = createMemoryStorage()
+    let deletedIds: string[] = []
+    const store = createReportStore({
+      storage,
+      shareClient: {
+        async listMyServerReports() {
+          return {
+            webhookConfigured: true,
+            deleteCallbackUrl: 'https://app.example.com/api/share/onedrive-callback?event=fileDeleted&sig=abc',
+            deletedReportIds: deletedIds,
+            items: [],
+          }
+        },
+      },
+    })
+
+    expect(store.selectClient('Frontier Wealth')).toBe(true)
+    const fwReportId = store.activeReport.value.id
+
+    // Reject folder link (:f:)
+    expect(
+      store.updateReportSheetViewUrl('https://acloudasia-my.sharepoint.com/:f:/r/personal/ocean/Documents/MSS-Reports'),
+    ).toBe(false)
+    expect(store.effectiveSheetViewUrl.value).toBe('')
+
+    // Accept direct Excel file link (:x:)
+    const xlsxUrl = 'https://acloudasia-my.sharepoint.com/:x:/r/personal/ocean/Documents/MSS-Reports/FW.xlsx'
+    expect(store.updateReportSheetViewUrl(xlsxUrl)).toBe(true)
+    expect(store.effectiveSheetViewUrl.value).toBe(xlsxUrl)
+
+    // When OneDrive reports that this report's .xlsx was deleted, local report is removed automatically
+    deletedIds = [fwReportId]
+    await store.syncMyReportsFromServer()
+    expect(store.reports.value.some((r) => r.id === fwReportId)).toBe(false)
+    expect(store.reports.value).toHaveLength(1)
+    expect(store.activeReport.value.clientName).toBe('')
+    store.dispose()
+  })
 })

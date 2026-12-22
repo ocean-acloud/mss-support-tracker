@@ -73,6 +73,8 @@ function normalizeSessionResponse(raw: Partial<JiraSessionInfo> | null | undefin
       userEmail: raw.userEmail,
       siteUrl: raw.siteUrl,
       expiresAt: raw.expiresAt,
+      extensionVersion: raw.extensionVersion,
+      fromExtension: raw.fromExtension,
       message:
         raw.message ||
         'Your Jira browser session has expired. Refresh Jira in another tab and click Retry.',
@@ -86,6 +88,8 @@ function normalizeSessionResponse(raw: Partial<JiraSessionInfo> | null | undefin
       userEmail: raw.userEmail,
       siteUrl: raw.siteUrl,
       expiresAt: raw.expiresAt,
+      extensionVersion: raw.extensionVersion,
+      fromExtension: raw.fromExtension,
       message: raw.message,
     }
   }
@@ -96,6 +100,8 @@ function normalizeSessionResponse(raw: Partial<JiraSessionInfo> | null | undefin
     userEmail: raw.userEmail,
     siteUrl: raw.siteUrl,
     expiresAt: raw.expiresAt,
+    extensionVersion: raw.extensionVersion,
+    fromExtension: raw.fromExtension,
     message:
       raw.message ||
       'Unable to read the Jira browser session. Ensure you are signed in and the extension is enabled.',
@@ -183,7 +189,9 @@ export class BrowserExtensionJiraTransport implements JiraExtensionTransport {
       'JIRA_GET_SESSION',
       this.timeoutMs,
     )
-    return normalizeSessionResponse(payload)
+    return normalizeSessionResponse(
+      payload ? { ...payload, fromExtension: true } : payload,
+    )
   }
 
   async fetchMetadata(options?: JiraFetchMetadataOptions): Promise<JiraMetadata> {

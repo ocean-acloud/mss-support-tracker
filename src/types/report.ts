@@ -73,6 +73,8 @@ export interface JiraSessionInfo {
   userEmail?: string
   siteUrl?: string
   expiresAt?: string
+  extensionVersion?: string
+  fromExtension?: boolean
   message?: string
 }
 

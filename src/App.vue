@@ -42,6 +42,7 @@ async function submitSharedPasscode() {
 }
 
 let livePollHandle: ReturnType<typeof setInterval> | null = null
+let ownerSyncPollHandle: ReturnType<typeof setInterval> | null = null
 let focusOutTimer: ReturnType<typeof setTimeout> | null = null
 
 watch(
@@ -58,6 +59,9 @@ watch(
 function handleWindowFocusOrVisible() {
   if (typeof document === 'undefined' || document.visibilityState === 'visible') {
     void store.pollSharedReportIfIdle()
+    if (!store.isSharedMode.value) {
+      void store.syncMyReportsFromServer()
+    }
   }
 }
 
@@ -83,6 +87,11 @@ onMounted(() => {
       void store.pollSharedReportIfIdle()
     }
   }, 3_000)
+  ownerSyncPollHandle = setInterval(() => {
+    if (!store.isSharedMode.value && document.visibilityState === 'visible') {
+      void store.syncMyReportsFromServer()
+    }
+  }, 5_000)
   window.addEventListener('focus', handleWindowFocusOrVisible)
   window.addEventListener('online', handleWindowFocusOrVisible)
   window.addEventListener('hashchange', store.syncLocationHash)
@@ -94,6 +103,10 @@ onUnmounted(() => {
   if (livePollHandle !== null) {
     clearInterval(livePollHandle)
     livePollHandle = null
+  }
+  if (ownerSyncPollHandle !== null) {
+    clearInterval(ownerSyncPollHandle)
+    ownerSyncPollHandle = null
   }
   if (focusOutTimer !== null) {
     clearTimeout(focusOutTimer)
@@ -189,18 +202,8 @@ function handleOpenSharedSheet() {
   isSharedSheetOpen.value = true
 }
 
-async function handleSaveSheetLinks(payload: {
-  defaultUrl: string
-  reportUrl: string
-  openAfter: boolean
-}) {
-  const prevDefault = store.defaultSheetViewUrl.value
+async function handleSaveSheetLink(payload: { reportUrl: string; openAfter: boolean }) {
   const prevReport = store.activeReport.value.sheetViewUrl ?? ''
-
-  if (payload.defaultUrl !== prevDefault) {
-    const ok = await store.updateDefaultSheetViewUrl(payload.defaultUrl)
-    if (!ok) return
-  }
   if (payload.reportUrl !== prevReport) {
     const ok = store.updateReportSheetViewUrl(payload.reportUrl)
     if (!ok) return
@@ -537,7 +540,6 @@ async function handleSaveSheetLinks(payload: {
       :share-status="store.ownerShareStatus.value"
       :is-busy="Boolean(store.locks.isSyncingShare)"
       :default-folder-path="store.oneDriveConfig.value.folderPath"
-      :default-sheet-view-url="store.defaultSheetViewUrl.value"
       :effective-sheet-view-url="store.effectiveSheetViewUrl.value"
       @close="isShareDialogOpen = false"
       @generate="(passcode: string) => store.generateShareLink(passcode)"
@@ -545,16 +547,15 @@ async function handleSaveSheetLinks(payload: {
       @set-passcode="(passcode: string) => store.setSharePasscode(passcode)"
       @revoke="store.revokeShareLink"
       @save-sheet-view-url="store.updateReportSheetViewUrl"
-      @save-default-sheet-view-url="store.updateDefaultSheetViewUrl"
     />
 
     <SharedSheetViewerDialog
       :open="isSharedSheetOpen"
       :active-report="store.activeReport.value"
-      :default-sheet-view-url="store.defaultSheetViewUrl.value"
+      :delete-callback-url="store.deleteCallbackUrl.value"
       :folder-path="store.oneDriveConfig.value.folderPath"
       @close="isSharedSheetOpen = false"
-      @save-links="handleSaveSheetLinks"
+      @save-link="handleSaveSheetLink"
     />
 
     <ConfirmDialog

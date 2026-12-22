@@ -9,6 +9,7 @@ export interface ShareManageStatus {
   hasPasscode?: boolean
   webhookConfigured: boolean
   defaultSheetViewUrl?: string
+  deleteCallbackUrl?: string
   requiresOwnerKey?: boolean
   creatorKey?: string
 }
@@ -84,6 +85,12 @@ function ownerHeaders(creatorKey?: string): Record<string, string> {
   return headers
 }
 
+function getClientOrigin(): string | undefined {
+  return typeof window !== 'undefined' && window.location?.origin
+    ? window.location.origin
+    : undefined
+}
+
 async function parseErrorBody(
   res: Response,
   fallback: string,
@@ -118,6 +125,8 @@ export async function listMyServerReports(
   creatorKey?: string
   webhookConfigured: boolean
   defaultSheetViewUrl?: string
+  deleteCallbackUrl?: string
+  deletedReportIds?: string[]
   items: OwnerManagedReportItem[]
 }> {
   const res = await fetchFn('/api/share/manage', {
@@ -127,6 +136,7 @@ export async function listMyServerReports(
     body: JSON.stringify({
       action: 'listMyReports',
       jiraIdentity: params.jiraIdentity,
+      clientOrigin: getClientOrigin(),
     }),
   })
   if (!res.ok) {
@@ -137,6 +147,8 @@ export async function listMyServerReports(
     creatorKey?: string
     webhookConfigured: boolean
     defaultSheetViewUrl?: string
+    deleteCallbackUrl?: string
+    deletedReportIds?: string[]
     items: OwnerManagedReportItem[]
   }
 }
@@ -164,6 +176,7 @@ export async function saveOwnerServerReport(
       totalTime: params.totalTime,
       skipOneDriveFlow: params.skipOneDriveFlow,
       jiraIdentity: params.jiraIdentity,
+      clientOrigin: getClientOrigin(),
     }),
   })
   if (!res.ok) {
@@ -174,9 +187,9 @@ export async function saveOwnerServerReport(
 }
 
 export async function deleteOwnerServerReport(
-  params: { reportId: string; creatorKey?: string; jiraIdentity?: string },
+  params: { reportId: string; fileName?: string; creatorKey?: string; jiraIdentity?: string },
   fetchFn: typeof fetch = globalThis.fetch,
-): Promise<{ ok: boolean }> {
+): Promise<{ ok: boolean; deletedInOneDrive?: boolean }> {
   const res = await fetchFn('/api/share/manage', {
     method: 'POST',
     credentials: 'same-origin',
@@ -184,14 +197,16 @@ export async function deleteOwnerServerReport(
     body: JSON.stringify({
       action: 'deleteReport',
       reportId: params.reportId,
+      fileName: params.fileName,
       jiraIdentity: params.jiraIdentity,
+      clientOrigin: getClientOrigin(),
     }),
   })
   if (!res.ok) {
     const info = await parseErrorBody(res, `Failed to delete report (HTTP ${res.status}).`)
     throw new Error(info.error)
   }
-  return (await res.json()) as { ok: boolean }
+  return (await res.json()) as { ok: boolean; deletedInOneDrive?: boolean }
 }
 
 export async function getShareStatus(
@@ -204,7 +219,12 @@ export async function getShareStatus(
     method: 'POST',
     credentials: 'same-origin',
     headers: ownerHeaders(creatorKey),
-    body: JSON.stringify({ action: 'status', reportId, jiraIdentity }),
+    body: JSON.stringify({
+      action: 'status',
+      reportId,
+      jiraIdentity,
+      clientOrigin: getClientOrigin(),
+    }),
   })
   if (res.status === 401) {
     const info = await parseErrorBody(res, 'Invalid or missing owner key.')
@@ -235,6 +255,7 @@ export async function createShareLink(
       report,
       passcode,
       jiraIdentity,
+      clientOrigin: getClientOrigin(),
       ...(artifact ?? {}),
     }),
   })
@@ -263,6 +284,7 @@ export async function regenerateShareLink(
       report,
       passcode,
       jiraIdentity,
+      clientOrigin: getClientOrigin(),
       ...(artifact ?? {}),
     }),
   })

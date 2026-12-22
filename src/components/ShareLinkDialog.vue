@@ -17,7 +17,6 @@ const props = defineProps<{
   shareStatus: ShareManageStatus | null
   isBusy: boolean
   defaultFolderPath: string
-  defaultSheetViewUrl?: string
   effectiveSheetViewUrl?: string
 }>()
 
@@ -28,21 +27,18 @@ const emit = defineEmits<{
   setPasscode: [passcode: string]
   revoke: []
   saveSheetViewUrl: [url: string]
-  saveDefaultSheetViewUrl: [url: string]
 }>()
 
 const copied = ref(false)
 const passcodeInput = ref('')
-const defaultSheetUrlInput = ref('')
 const sheetUrlInput = ref('')
 
 watch(
-  () => [props.open, props.defaultSheetViewUrl, props.activeReport.sheetViewUrl] as const,
-  ([isOpen, nextDefault, nextReport]) => {
+  () => [props.open, props.activeReport.sheetViewUrl] as const,
+  ([isOpen, nextReport]) => {
     if (!isOpen) return
     copied.value = false
     passcodeInput.value = ''
-    defaultSheetUrlInput.value = nextDefault ?? ''
     sheetUrlInput.value = nextReport ?? ''
   },
   { immediate: true },
@@ -291,11 +287,11 @@ function handleClearPasscode() {
                   </template>
                 </p>
 
-                <div class="space-y-2.5 rounded border border-slate-200 bg-slate-50 p-2.5">
+                <div class="space-y-2 rounded border border-slate-200 bg-slate-50 p-2.5">
                   <div class="flex items-center justify-between gap-2">
-                    <span class="text-xs font-medium text-slate-700">
-                      OneDrive View-Only Sheet Links
-                    </span>
+                    <label for="share-sheet-view-url" class="text-xs font-medium text-slate-700">
+                      Direct .xlsx Sheet Link (View-Only)
+                    </label>
                     <a
                       v-if="effectiveSheetViewUrl"
                       :href="effectiveSheetViewUrl"
@@ -308,50 +304,22 @@ function handleClearPasscode() {
                     </a>
                   </div>
 
-                  <div>
-                    <label for="share-default-sheet-view-url" class="block text-[11px] font-medium text-slate-600">
-                      Default OneDrive Folder Link (All Reports)
-                    </label>
-                    <div class="mt-1 flex gap-2">
-                      <input
-                        id="share-default-sheet-view-url"
-                        v-model="defaultSheetUrlInput"
-                        type="url"
-                        autocomplete="off"
-                        placeholder="Paste OneDrive Can-view folder URL (https://...)"
-                        class="h-9 flex-1 rounded-md border border-slate-300 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600"
-                      />
-                      <button
-                        type="button"
-                        class="inline-flex h-9 items-center justify-center rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
-                        @click="emit('saveDefaultSheetViewUrl', defaultSheetUrlInput.trim())"
-                      >
-                        Save
-                      </button>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label for="share-sheet-view-url" class="block text-[11px] font-medium text-slate-600">
-                      This Report's Direct .xlsx Link (Optional Override)
-                    </label>
-                    <div class="mt-1 flex gap-2">
-                      <input
-                        id="share-sheet-view-url"
-                        v-model="sheetUrlInput"
-                        type="url"
-                        autocomplete="off"
-                        :placeholder="defaultSheetViewUrl ? `Default: ${defaultSheetViewUrl}` : 'Paste Excel Online Can-view URL (https://...)'"
-                        class="h-9 flex-1 rounded-md border border-slate-300 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600"
-                      />
-                      <button
-                        type="button"
-                        class="inline-flex h-9 items-center justify-center rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
-                        @click="emit('saveSheetViewUrl', sheetUrlInput.trim())"
-                      >
-                        Save
-                      </button>
-                    </div>
+                  <div class="flex gap-2">
+                    <input
+                      id="share-sheet-view-url"
+                      v-model="sheetUrlInput"
+                      type="url"
+                      autocomplete="off"
+                      placeholder="https://.../:x:/... (Excel Online Can-view link, auto-filled by Power Automate)"
+                      class="h-9 flex-1 rounded-md border border-slate-300 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                    />
+                    <button
+                      type="button"
+                      class="inline-flex h-9 items-center justify-center rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                      @click="emit('saveSheetViewUrl', sheetUrlInput.trim())"
+                    >
+                      Save
+                    </button>
                   </div>
                 </div>
 

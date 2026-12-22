@@ -43,6 +43,7 @@ export interface ShareRecord {
   creatorHash?: string
   jiraOwnerHash?: string
   defaultSheetViewUrl?: string
+  lastSyncedFileName?: string
 }
 
 interface PasscodeAttemptRecord {
@@ -54,6 +55,8 @@ interface LocalStoreFile {
   reports: Record<string, ShareRecord>
   tokens: Record<string, string>
   ownerReports?: Record<string, string[]>
+  deletedOwnerReports?: Record<string, string[]>
+  suppressedDeletes?: Record<string, number>
   passcodeAttempts?: Record<string, PasscodeAttemptRecord>
   defaultSheetViewUrls?: Record<string, string>
   localDefaultSheetViewUrl?: string
@@ -136,10 +139,19 @@ async function readLocalStore(): Promise<LocalStoreFile> {
   try {
     const raw = await fs.readFile(LOCAL_STORE_PATH, 'utf8')
     const parsed = JSON.parse(raw) as Partial<LocalStoreFile>
+    const reports = parsed.reports ?? {}
+    for (const rec of Object.values(reports)) {
+      if (rec && rec.report && rec.report.sheetViewUrl) {
+        const cleanUrl = isValidSheetFileUrl(rec.report.sheetViewUrl)
+        rec.report.sheetViewUrl = cleanUrl || undefined
+      }
+    }
     return {
-      reports: parsed.reports ?? {},
+      reports,
       tokens: parsed.tokens ?? {},
       ownerReports: parsed.ownerReports ?? {},
+      deletedOwnerReports: parsed.deletedOwnerReports ?? {},
+      suppressedDeletes: parsed.suppressedDeletes ?? {},
       passcodeAttempts: parsed.passcodeAttempts ?? {},
       defaultSheetViewUrls: parsed.defaultSheetViewUrls ?? {},
       localDefaultSheetViewUrl: parsed.localDefaultSheetViewUrl,
@@ -147,7 +159,14 @@ async function readLocalStore(): Promise<LocalStoreFile> {
       localFolderPath: parsed.localFolderPath,
     }
   } catch {
-    return { reports: {}, tokens: {}, ownerReports: {}, passcodeAttempts: {} }
+    return {
+      reports: {},
+      tokens: {},
+      ownerReports: {},
+      deletedOwnerReports: {},
+      suppressedDeletes: {},
+      passcodeAttempts: {},
+    }
   }
 }
 
@@ -461,14 +480,29 @@ export async function clearPasscodeFailures(token: string, ip: string): Promise<
   }
 }
 
+function sanitizeShareRecordUrls(record: ShareRecord): ShareRecord {
+  if (record.report && record.report.sheetViewUrl) {
+    const valid = isValidSheetFileUrl(record.report.sheetViewUrl)
+    return {
+      ...record,
+      report: {
+        ...record.report,
+        sheetViewUrl: valid || undefined,
+      },
+    }
+  }
+  return record
+}
+
 export async function getShareRecordByReportId(reportId: string): Promise<ShareRecord | null> {
   if (getUpstashConfig()) {
     const raw = await upstashCommand(['GET', `mss:report:${reportId}`])
     if (typeof raw !== 'string' || !raw) return null
-    return JSON.parse(raw) as ShareRecord
+    return sanitizeShareRecordUrls(JSON.parse(raw) as ShareRecord)
   }
   const local = await readLocalStore()
-  return local.reports[reportId] ?? null
+  const rec = local.reports[reportId]
+  return rec ? sanitizeShareRecordUrls(rec) : null
 }
 
 export async function getShareRecordByToken(token: string): Promise<ShareRecord | null> {
@@ -485,32 +519,34 @@ export async function getShareRecordByToken(token: string): Promise<ShareRecord 
   if (!reportId) return null
   const record = local.reports[reportId]
   if (!record || record.revoked || record.token !== token) return null
-  return record
+  return sanitizeShareRecordUrls(record)
 }
 
 export async function saveShareRecord(record: ShareRecord, previousToken?: string): Promise<void> {
+  const sanitized = sanitizeShareRecordUrls(record)
   if (getUpstashConfig()) {
-    if (previousToken && previousToken !== record.token) {
+    if (previousToken && previousToken !== sanitized.token) {
       await upstashCommand(['DEL', `mss:token:${previousToken}`])
     }
-    await upstashCommand(['SET', `mss:report:${record.reportId}`, JSON.stringify(record)])
-    if (!record.revoked && record.token) {
-      await upstashCommand(['SET', `mss:token:${record.token}`, record.reportId])
-    } else if (record.token) {
-      await upstashCommand(['DEL', `mss:token:${record.token}`])
+    await upstashCommand(['SET', `mss:report:${sanitized.reportId}`, JSON.stringify(sanitized)])
+    await upstashCommand(['SADD', 'mss:all_reports', sanitized.reportId])
+    if (!sanitized.revoked && sanitized.token) {
+      await upstashCommand(['SET', `mss:token:${sanitized.token}`, sanitized.reportId])
+    } else if (sanitized.token) {
+      await upstashCommand(['DEL', `mss:token:${sanitized.token}`])
     }
     return
   }
 
   const local = await readLocalStore()
-  if (previousToken && previousToken !== record.token) {
+  if (previousToken && previousToken !== sanitized.token) {
     delete local.tokens[previousToken]
   }
-  local.reports[record.reportId] = record
-  if (!record.revoked && record.token) {
-    local.tokens[record.token] = record.reportId
-  } else if (record.token) {
-    delete local.tokens[record.token]
+  local.reports[sanitized.reportId] = sanitized
+  if (!sanitized.revoked && sanitized.token) {
+    local.tokens[sanitized.token] = sanitized.reportId
+  } else if (sanitized.token) {
+    delete local.tokens[sanitized.token]
   }
   await writeLocalStore(local)
 }
@@ -638,6 +674,7 @@ export async function deleteShareRecord(reportId: string): Promise<void> {
       await upstashCommand(['DEL', `mss:token:${existing.token}`])
     }
     await upstashCommand(['DEL', `mss:report:${reportId}`])
+    await upstashCommand(['SREM', 'mss:all_reports', reportId])
     await unregisterReportForCreator(reportId, existing.creatorHash, existing.jiraOwnerHash)
     return
   }
@@ -651,9 +688,208 @@ export async function deleteShareRecord(reportId: string): Promise<void> {
   await unregisterReportForCreator(reportId, existing.creatorHash, existing.jiraOwnerHash)
 }
 
+export async function recordDeletedReportTombstone(
+  reportId: string,
+  creatorHash?: string,
+  jiraOwnerHash?: string,
+): Promise<void> {
+  if (!reportId) return
+  if (getUpstashConfig()) {
+    if (creatorHash) {
+      await upstashCommand(['SADD', `mss:deleted:${creatorHash}`, reportId])
+    }
+    if (jiraOwnerHash) {
+      await upstashCommand(['SADD', `mss:jiradeleted:${jiraOwnerHash}`, reportId])
+    }
+    return
+  }
+
+  const local = await readLocalStore()
+  local.deletedOwnerReports = local.deletedOwnerReports ?? {}
+  if (creatorHash) {
+    const key = `c:${creatorHash}`
+    const set = new Set(local.deletedOwnerReports[key] ?? [])
+    set.add(reportId)
+    local.deletedOwnerReports[key] = Array.from(set)
+  }
+  if (jiraOwnerHash) {
+    const key = `j:${jiraOwnerHash}`
+    const set = new Set(local.deletedOwnerReports[key] ?? [])
+    set.add(reportId)
+    local.deletedOwnerReports[key] = Array.from(set)
+  }
+  await writeLocalStore(local)
+}
+
+export async function listDeletedReportsForCreator(
+  identity: { creatorHash: string; jiraOwnerHash?: string },
+): Promise<string[]> {
+  const deleted = new Set<string>()
+  if (getUpstashConfig()) {
+    const byCreator = await upstashCommand(['SMEMBERS', `mss:deleted:${identity.creatorHash}`])
+    if (Array.isArray(byCreator)) {
+      for (const id of byCreator) {
+        if (typeof id === 'string' && id) deleted.add(id)
+      }
+    }
+    if (identity.jiraOwnerHash) {
+      const byJira = await upstashCommand(['SMEMBERS', `mss:jiradeleted:${identity.jiraOwnerHash}`])
+      if (Array.isArray(byJira)) {
+        for (const id of byJira) {
+          if (typeof id === 'string' && id) deleted.add(id)
+        }
+      }
+    }
+    return Array.from(deleted)
+  }
+
+  const local = await readLocalStore()
+  const index = local.deletedOwnerReports ?? {}
+  for (const id of index[`c:${identity.creatorHash}`] ?? []) {
+    if (id) deleted.add(id)
+  }
+  if (identity.jiraOwnerHash) {
+    for (const id of index[`j:${identity.jiraOwnerHash}`] ?? []) {
+      if (id) deleted.add(id)
+    }
+  }
+  return Array.from(deleted)
+}
+
+export async function listAllShareRecords(): Promise<ShareRecord[]> {
+  if (getUpstashConfig()) {
+    const ids = await upstashCommand(['SMEMBERS', 'mss:all_reports'])
+    if (!Array.isArray(ids)) return []
+    const results: ShareRecord[] = []
+    for (const id of ids) {
+      if (typeof id !== 'string' || !id) continue
+      const rec = await getShareRecordByReportId(id)
+      if (rec) results.push(rec)
+    }
+    return results
+  }
+
+  const local = await readLocalStore()
+  return Object.values(local.reports).map(sanitizeShareRecordUrls)
+}
+
+export async function suppressFileDeleteEcho(
+  fileName: string,
+  ttlMs = 45_000,
+): Promise<void> {
+  const key = fileName.trim().toLowerCase()
+  if (!key) return
+  if (getUpstashConfig()) {
+    const ttlSeconds = Math.max(1, Math.ceil(ttlMs / 1000))
+    await upstashCommand(['SET', `mss:suppress_del:${key}`, '1', 'EX', ttlSeconds])
+    return
+  }
+
+  const local = await readLocalStore()
+  const now = Date.now()
+  const map = local.suppressedDeletes ?? {}
+  for (const [k, exp] of Object.entries(map)) {
+    if (!exp || exp <= now) delete map[k]
+  }
+  map[key] = now + ttlMs
+  local.suppressedDeletes = map
+  await writeLocalStore(local)
+}
+
+export async function isFileDeleteEchoSuppressed(fileName: string): Promise<boolean> {
+  const key = fileName.trim().toLowerCase()
+  if (!key) return false
+  if (getUpstashConfig()) {
+    const val = await upstashCommand(['GET', `mss:suppress_del:${key}`])
+    return val !== null && val !== undefined
+  }
+
+  const local = await readLocalStore()
+  const exp = local.suppressedDeletes?.[key]
+  return Boolean(exp && exp > Date.now())
+}
+
 export function isValidHttpsUrl(raw: string | undefined): string {
   const trimmed = typeof raw === 'string' ? raw.trim() : ''
   return /^https:\/\/.+/i.test(trimmed) ? trimmed : ''
+}
+
+export function isFolderShareUrl(raw: string | undefined): boolean {
+  return /\/:f:\//i.test(typeof raw === 'string' ? raw : '')
+}
+
+export function isValidSheetFileUrl(raw: string | undefined): string {
+  const valid = isValidHttpsUrl(raw)
+  if (!valid || isFolderShareUrl(valid)) return ''
+  return valid
+}
+
+async function getCallbackHmacSecret(): Promise<string> {
+  const webhook = await getServerTeamsWebhook()
+  return (
+    webhook?.url ||
+    process.env.TEAMS_WEBHOOK_URL?.trim() ||
+    'mss-local-callback-secret-v1'
+  )
+}
+
+export async function signOneDriveCallback(purpose: string): Promise<string> {
+  const secret = await getCallbackHmacSecret()
+  return createHmac('sha256', secret).update(purpose).digest('hex').slice(0, 32)
+}
+
+export async function verifyOneDriveCallback(
+  purpose: string,
+  providedSig: string,
+): Promise<boolean> {
+  const candidate = (providedSig || '').trim()
+  if (!candidate) return false
+  const expected = await signOneDriveCallback(purpose)
+  const a = Buffer.from(candidate, 'utf8')
+  const b = Buffer.from(expected, 'utf8')
+  if (a.length !== b.length) return false
+  return timingSafeEqual(a, b)
+}
+
+export function resolvePublicAppOrigin(req?: IncomingMessage, clientOrigin?: string): string {
+  const envOrigin = process.env.PUBLIC_APP_URL?.trim()
+  if (envOrigin && /^https?:\/\/.+/i.test(envOrigin)) {
+    return envOrigin.replace(/\/+$/, '')
+  }
+
+  if (req) {
+    const rawProto = req.headers['x-forwarded-proto']
+    const proto = (Array.isArray(rawProto) ? rawProto[0] : rawProto || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase()
+    const rawHost = req.headers['x-forwarded-host'] || req.headers.host
+    const host = (Array.isArray(rawHost) ? rawHost[0] : rawHost || '')
+      .split(',')[0]
+      .trim()
+    if (proto === 'https' && host) {
+      return `https://${host}`.replace(/\/+$/, '')
+    }
+  }
+
+  if (clientOrigin && /^https?:\/\/.+/i.test(clientOrigin.trim())) {
+    return clientOrigin.trim().replace(/\/+$/, '')
+  }
+
+  return 'http://localhost:5173'
+}
+
+export async function buildSheetLinkCallbackUrl(
+  origin: string,
+  reportId: string,
+): Promise<string> {
+  const sig = await signOneDriveCallback(`sheetLink:${reportId}`)
+  return `${origin.replace(/\/+$/, '')}/api/share/onedrive-callback?event=sheetLink&reportId=${encodeURIComponent(reportId)}&sig=${sig}`
+}
+
+export async function buildFileDeletedCallbackUrl(origin: string): Promise<string> {
+  const sig = await signOneDriveCallback('fileDeleted')
+  return `${origin.replace(/\/+$/, '')}/api/share/onedrive-callback?event=fileDeleted&sig=${sig}`
 }
 
 export function getDefaultOneDriveViewUrl(): string {
@@ -761,6 +997,7 @@ export async function triggerHiddenTeamsWebhook(params: {
   fileName: string
   excelBase64: string
   totalTime: string
+  callbackUrl?: string
 }): Promise<{ synced: boolean; message?: string }> {
   const webhook = await getServerTeamsWebhook()
   if (!webhook) {
@@ -769,6 +1006,9 @@ export async function triggerHiddenTeamsWebhook(params: {
 
   const payload = {
     type: 'message',
+    action: 'upsert',
+    reportId: params.report.id,
+    callbackUrl: params.callbackUrl || '',
     attachments: [
       {
         contentType: 'application/vnd.microsoft.card.adaptive',
@@ -826,6 +1066,73 @@ export async function triggerHiddenTeamsWebhook(params: {
   return {
     synced: true,
     message: `Auto-synced ${params.fileName} to OneDrive (${webhook.folderPath}).`,
+  }
+}
+
+export async function triggerHiddenTeamsWebhookDelete(params: {
+  reportId: string
+  fileName: string
+  clientName?: string
+  reportPeriod?: string
+}): Promise<{ synced: boolean; message?: string }> {
+  const webhook = await getServerTeamsWebhook()
+  if (!webhook) {
+    return { synced: false, message: 'Server Teams Webhook not configured.' }
+  }
+
+  await suppressFileDeleteEcho(params.fileName)
+
+  const payload = {
+    type: 'message',
+    action: 'delete',
+    reportId: params.reportId,
+    fileName: params.fileName,
+    folderPath: webhook.folderPath,
+    contentBase64: '',
+    attachments: [
+      {
+        contentType: 'application/vnd.microsoft.card.adaptive',
+        contentUrl: null,
+        content: {
+          $schema: 'http://adaptivecards.io/schemas/adaptive-card.json',
+          type: 'AdaptiveCard',
+          version: '1.4',
+          body: [
+            {
+              type: 'TextBlock',
+              text: 'MSS Support Report Deleted',
+              weight: 'Bolder',
+              size: 'Medium',
+            },
+            {
+              type: 'FactSet',
+              facts: [
+                { title: 'Client', value: params.clientName || 'Untitled' },
+                { title: 'Period', value: params.reportPeriod || '' },
+                { title: 'File Name', value: params.fileName },
+                { title: 'Target Folder', value: webhook.folderPath },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+  }
+
+  const res = await fetch(webhook.url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw new Error(`Delete webhook returned HTTP ${res.status}${text ? `: ${text.slice(0, 120)}` : ''}`)
+  }
+
+  return {
+    synced: true,
+    message: `Requested OneDrive delete for ${params.fileName}.`,
   }
 }
 

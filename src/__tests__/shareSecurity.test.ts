@@ -1,10 +1,13 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  buildFileDeletedCallbackUrl,
   buildServerReportExcel,
+  buildSheetLinkCallbackUrl,
   checkIpRateLimit,
   generateSessionSecret,
   hashPasscode,
+  isValidSheetFileUrl,
   mergeSharedReports,
   resetRateLimitersForTest,
   setShareAuthCookie,
@@ -16,6 +19,7 @@ import {
 } from '../../api/_lib/shareStore'
 import shareIndexHandler from '../../api/share/index'
 import shareManageHandler from '../../api/share/manage'
+import oneDriveCallbackHandler from '../../api/share/onedrive-callback'
 
 function makeMockReq(headers: Record<string, string> = {}): IncomingMessage {
   return {
@@ -375,6 +379,202 @@ describe('shareStore security primitives', () => {
       else process.env.UPSTASH_REDIS_REST_URL = origUrl
       if (origToken === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN
       else process.env.UPSTASH_REDIS_REST_TOKEN = origToken
+      globalThis.fetch = origFetch
+    }
+  })
+
+  it('handles OneDrive sheetLink and fileDeleted callbacks with HMAC verification, :f: rejection, and echo suppression', async () => {
+    expect(
+      isValidSheetFileUrl('https://acloudasia-my.sharepoint.com/:f:/r/personal/user/Documents/MSS-Reports'),
+    ).toBe('')
+    expect(
+      isValidSheetFileUrl('https://acloudasia-my.sharepoint.com/:x:/r/personal/user/Documents/MSS-Reports/MSS-Report_Frontier-Wealth_2026-12.xlsx'),
+    ).toContain('/:x:/')
+
+    const kv = new Map<string, string>()
+    const sets = new Map<string, Set<string>>()
+    const origUrl = process.env.UPSTASH_REDIS_REST_URL
+    const origToken = process.env.UPSTASH_REDIS_REST_TOKEN
+    const origWebhook = process.env.TEAMS_WEBHOOK_URL
+    const origFetch = globalThis.fetch
+    const webhookCalls: Array<Record<string, unknown>> = []
+
+    process.env.UPSTASH_REDIS_REST_URL = 'https://mock-redis.local'
+    process.env.UPSTASH_REDIS_REST_TOKEN = 'mock-token'
+    process.env.TEAMS_WEBHOOK_URL = 'https://mock-teams-webhook.local/trigger'
+    globalThis.fetch = vi.fn(async (url, init) => {
+      const target = String(url)
+      if (target.startsWith('https://mock-teams-webhook.local')) {
+        webhookCalls.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+        return new Response('accepted', { status: 202 })
+      }
+      const args = JSON.parse(String(init?.body ?? '[]')) as string[]
+      const [cmd, key, val] = args
+      let result: unknown = null
+      if (cmd === 'GET') result = kv.get(key) ?? null
+      if (cmd === 'SET') {
+        kv.set(key, val)
+        result = 'OK'
+      }
+      if (cmd === 'DEL') {
+        kv.delete(key)
+        result = 1
+      }
+      if (cmd === 'SADD') {
+        const s = sets.get(key) ?? new Set<string>()
+        s.add(val)
+        sets.set(key, s)
+        result = 1
+      }
+      if (cmd === 'SREM') {
+        sets.get(key)?.delete(val)
+        result = 1
+      }
+      if (cmd === 'SMEMBERS') {
+        result = Array.from(sets.get(key) ?? [])
+      }
+      return new Response(JSON.stringify({ result }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }) as typeof fetch
+
+    const invokeHandler = async (
+      handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>,
+      reqInput: { method: string; url: string; headers?: Record<string, string>; body?: unknown },
+    ) => {
+      let statusCode = 200
+      let rawBody = ''
+      const headers = new Map<string, string | string[]>()
+      const req = {
+        method: reqInput.method,
+        url: reqInput.url,
+        headers: reqInput.headers ?? {},
+        body: reqInput.body,
+        socket: { remoteAddress: '127.0.0.1' },
+      } as unknown as IncomingMessage
+      const res = {
+        get statusCode() {
+          return statusCode
+        },
+        set statusCode(code: number) {
+          statusCode = code
+        },
+        getHeader(name: string) {
+          return headers.get(name.toLowerCase())
+        },
+        setHeader(name: string, value: string | string[]) {
+          headers.set(name.toLowerCase(), value)
+        },
+        end(chunk?: string) {
+          rawBody += chunk ?? ''
+        },
+      } as unknown as ServerResponse
+      await handler(req, res)
+      return { statusCode, data: JSON.parse(rawBody || '{}') as Record<string, unknown> }
+    }
+
+    try {
+      const creatorKey = 'ck_testowner1234567890abcdef'
+      const report = {
+        id: 'rep-cb-1',
+        clientName: 'Frontier Wealth',
+        reportPeriod: '2026-12',
+        title: 'Monthly MSS Report',
+        records: [],
+        updatedAt: '2026-12-22T01:00:00Z',
+      }
+      const created = await invokeHandler(shareManageHandler, {
+        method: 'POST',
+        url: '/api/share/manage',
+        headers: { 'x-creator-key': creatorKey },
+        body: { action: 'create', reportId: report.id, report },
+      })
+      expect(created.statusCode).toBe(200)
+      const token = String(created.data.token)
+      const sheetCbUrl = new URL(await buildSheetLinkCallbackUrl('https://app.example.com', report.id))
+
+      // Invalid signature rejected
+      const badSig = await invokeHandler(oneDriveCallbackHandler, {
+        method: 'GET',
+        url: `/api/share/onedrive-callback?event=sheetLink&reportId=${report.id}&sig=bad&webUrl=${encodeURIComponent('https://example.sharepoint.com/:x:/s/file.xlsx')}`,
+      })
+      expect(badSig.statusCode).toBe(403)
+
+      // Folder :f: link rejected
+      const folderReject = await invokeHandler(oneDriveCallbackHandler, {
+        method: 'GET',
+        url: `${sheetCbUrl.pathname}${sheetCbUrl.search}&webUrl=${encodeURIComponent('https://example.sharepoint.com/:f:/s/MSS-Reports')}`,
+      })
+      expect(folderReject.statusCode).toBe(400)
+
+      // Valid :x: Excel file link accepted and attached to report
+      const fileUrl = 'https://example.sharepoint.com/:x:/s/MSS-Report_Frontier-Wealth_2026-12.xlsx'
+      const sheetOk = await invokeHandler(oneDriveCallbackHandler, {
+        method: 'GET',
+        url: `${sheetCbUrl.pathname}${sheetCbUrl.search}&webUrl=${encodeURIComponent(fileUrl)}`,
+      })
+      expect(sheetOk.statusCode).toBe(200)
+
+      const fetched = await invokeHandler(shareIndexHandler, {
+        method: 'GET',
+        url: `/api/share?token=${encodeURIComponent(token)}`,
+      })
+      expect((fetched.data.report as { sheetViewUrl?: string }).sheetViewUrl).toBe(fileUrl)
+
+      // App-initiated delete triggers delete webhook and suppresses OneDrive fileDeleted echo
+      const report2 = { ...report, id: 'rep-cb-2', clientName: 'Echo Co' }
+      await invokeHandler(shareManageHandler, {
+        method: 'POST',
+        url: '/api/share/manage',
+        headers: { 'x-creator-key': creatorKey },
+        body: { action: 'saveReport', reportId: report2.id, report: report2, skipOneDriveFlow: true },
+      })
+      const delFromApp = await invokeHandler(shareManageHandler, {
+        method: 'POST',
+        url: '/api/share/manage',
+        headers: { 'x-creator-key': creatorKey },
+        body: { action: 'deleteReport', reportId: report2.id },
+      })
+      expect(delFromApp.statusCode).toBe(200)
+      expect(webhookCalls.some((c) => c.action === 'delete' && c.reportId === 'rep-cb-2')).toBe(true)
+
+      const delCbUrl = new URL(await buildFileDeletedCallbackUrl('https://app.example.com'))
+      const echoRes = await invokeHandler(oneDriveCallbackHandler, {
+        method: 'GET',
+        url: `${delCbUrl.pathname}${delCbUrl.search}&fileName=${encodeURIComponent('MSS-Report_Echo-Co_2026-12.xlsx')}`,
+      })
+      expect(echoRes.statusCode).toBe(200)
+      expect(echoRes.data.ignored).toBe('app_initiated')
+
+      // External OneDrive delete removes rep-cb-1, revokes its token, and records tombstone
+      const extDel = await invokeHandler(oneDriveCallbackHandler, {
+        method: 'GET',
+        url: `${delCbUrl.pathname}${delCbUrl.search}&fileName=${encodeURIComponent('MSS-Report_Frontier-Wealth_2026-12.xlsx')}`,
+      })
+      expect(extDel.statusCode).toBe(200)
+      expect(extDel.data.deletedReportIds).toEqual(['rep-cb-1'])
+
+      const revokedGet = await invokeHandler(shareIndexHandler, {
+        method: 'GET',
+        url: `/api/share?token=${encodeURIComponent(token)}`,
+      })
+      expect(revokedGet.statusCode).toBe(403)
+
+      const listed = await invokeHandler(shareManageHandler, {
+        method: 'POST',
+        url: '/api/share/manage',
+        headers: { 'x-creator-key': creatorKey },
+        body: { action: 'listMyReports' },
+      })
+      expect(listed.data.deletedReportIds).toContain('rep-cb-1')
+    } finally {
+      if (origUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL
+      else process.env.UPSTASH_REDIS_REST_URL = origUrl
+      if (origToken === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN
+      else process.env.UPSTASH_REDIS_REST_TOKEN = origToken
+      if (origWebhook === undefined) delete process.env.TEAMS_WEBHOOK_URL
+      else process.env.TEAMS_WEBHOOK_URL = origWebhook
       globalThis.fetch = origFetch
     }
   })

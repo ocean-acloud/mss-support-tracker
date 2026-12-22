@@ -168,8 +168,10 @@ export function createReportStore(options: ReportStoreOptions = {}) {
   const shareHasPasscode = ref<boolean>(false)
   const shareWebhookConfigured = ref<boolean>(false)
   const defaultSheetViewUrl = ref<string>(initial.defaultSheetViewUrl ?? '')
+  const deleteCallbackUrl = ref<string>('')
   const cachedJiraSiteUrl = ref<string>(initial.cachedJiraSiteUrl ?? '')
-  const cachedJiraCompanies = ref<string[]>(initial.cachedJiraCompanies ?? [])
+  const cachedJiraCompanies = ref<string[]>(initial.cachedJiraCompaniesV2 ?? [])
+  const locallyDeletedIds = new Set<string>()
   const shareUpdatedAt = ref<string | null>(null)
   const deferredRemoteSnapshot = ref<SharedReportSnapshot | null>(null)
   const ownerShareStatus = ref<ShareManageStatus | null>(null)
@@ -381,9 +383,8 @@ export function createReportStore(options: ReportStoreOptions = {}) {
 
   const effectiveSheetViewUrl = computed<string>(() => {
     const repUrl = (activeReport.value?.sheetViewUrl ?? '').trim()
-    if (/^https:\/\/.+/i.test(repUrl)) return repUrl
-    const defUrl = defaultSheetViewUrl.value.trim()
-    return /^https:\/\/.+/i.test(defUrl) ? defUrl : ''
+    if (/^https:\/\/.+/i.test(repUrl) && !/\/:f:\//i.test(repUrl)) return repUrl
+    return ''
   })
 
   function extractCompaniesFromTickets(tickets: ReadonlyArray<JiraTicket>): string[] {
@@ -403,18 +404,19 @@ export function createReportStore(options: ReportStoreOptions = {}) {
   function rememberDiscoveredJiraCompanies(
     companies: ReadonlyArray<string>,
     siteUrl?: string,
+    replaceAll = false,
   ): void {
     const normalizedSite = (siteUrl ?? jiraSession.value.siteUrl ?? '').trim().toLowerCase()
     const siteChanged = Boolean(
       normalizedSite && cachedJiraSiteUrl.value && cachedJiraSiteUrl.value.toLowerCase() !== normalizedSite,
     )
-    const baseList = siteChanged ? [] : cachedJiraCompanies.value
+    const baseList = siteChanged || replaceAll ? [] : cachedJiraCompanies.value
     const byLower = new Map<string, string>()
     for (const existing of baseList) {
       const trimmed = existing.trim()
       if (trimmed) byLower.set(trimmed.toLowerCase(), trimmed)
     }
-    let changed = siteChanged
+    let changed = siteChanged || replaceAll
     if (normalizedSite && cachedJiraSiteUrl.value.toLowerCase() !== normalizedSite) {
       cachedJiraSiteUrl.value = normalizedSite
       changed = true
@@ -434,16 +436,20 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       persist(false)
     }
     if (jiraSession.value.status === 'connected') {
-      const liveByLower = new Map<string, string>()
-      for (const c of jiraCompanies.value) {
-        const trimmed = c.trim()
-        if (trimmed) liveByLower.set(trimmed.toLowerCase(), trimmed)
+      if (replaceAll) {
+        jiraCompanies.value = merged
+      } else {
+        const liveByLower = new Map<string, string>()
+        for (const c of jiraCompanies.value) {
+          const trimmed = c.trim()
+          if (trimmed) liveByLower.set(trimmed.toLowerCase(), trimmed)
+        }
+        for (const c of merged) {
+          const key = c.toLowerCase()
+          if (!liveByLower.has(key)) liveByLower.set(key, c)
+        }
+        jiraCompanies.value = Array.from(liveByLower.values()).sort((a, b) => a.localeCompare(b))
       }
-      for (const c of merged) {
-        const key = c.toLowerCase()
-        if (!liveByLower.has(key)) liveByLower.set(key, c)
-      }
-      jiraCompanies.value = Array.from(liveByLower.values()).sort((a, b) => a.localeCompare(b))
     }
   }
 
@@ -472,13 +478,21 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       pushToast('warning', 'Invalid link', 'OneDrive View-Only URL must start with https://')
       return false
     }
+    if (trimmed && /\/:f:\//i.test(trimmed)) {
+      pushToast(
+        'warning',
+        'Folder link detected',
+        'Paste the Excel file Can-view link (:x:), not a folder link (:f:).',
+      )
+      return false
+    }
     activeReport.value.sheetViewUrl = trimmed || undefined
     activeReport.value.updatedAt = new Date().toISOString()
     persist(true)
     pushToast(
       'success',
-      trimmed ? 'Shared sheet link saved' : 'Shared sheet link cleared',
-      trimmed ? 'View Sheet now opens this OneDrive link directly.' : undefined,
+      trimmed ? 'Direct Excel sheet link saved' : 'Sheet link cleared',
+      trimmed ? 'View Sheet now opens this .xlsx file directly.' : undefined,
       2500,
     )
     return true
@@ -524,6 +538,9 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     }
     if (typeof status.defaultSheetViewUrl === 'string') {
       defaultSheetViewUrl.value = status.defaultSheetViewUrl
+    }
+    if (typeof status.deleteCallbackUrl === 'string' && status.deleteCallbackUrl) {
+      deleteCallbackUrl.value = status.deleteCallbackUrl
     }
     reportShareStatuses.value = {
       ...reportShareStatuses.value,
@@ -655,7 +672,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
           jiraDateRange: jiraDateRange.value,
           defaultSheetViewUrl: defaultSheetViewUrl.value || undefined,
           cachedJiraSiteUrl: cachedJiraSiteUrl.value || undefined,
-          cachedJiraCompanies:
+          cachedJiraCompaniesV2:
             cachedJiraCompanies.value.length > 0 ? cachedJiraCompanies.value : undefined,
           reports: reports.value,
           oneDriveConfig: oneDriveConfig.value,
@@ -1449,21 +1466,25 @@ export function createReportStore(options: ReportStoreOptions = {}) {
 
   function deleteReport(reportId: string): boolean {
     if (isGloballyLocked.value || locks.editingRecordId !== null) return false
-    if (reports.value.length <= 1) {
-      pushToast('warning', 'Cannot delete last report', 'At least one report must remain.')
-      return false
-    }
     const target = reports.value.find((r) => r.id === reportId)
     if (!target) return false
     if (target.records.some((r) => r.timerStartedAt !== null)) {
       pushToast('warning', 'Timer running', 'Stop all running timers in this report before deleting it.')
       return false
     }
+    const targetFileName = buildReportFileName(target, oneDriveConfig.value.fileNamePrefix)
+    locallyDeletedIds.add(reportId)
     reports.value = reports.value.filter((r) => r.id !== reportId)
     const nextStatuses = { ...reportShareStatuses.value }
     delete nextStatuses[reportId]
     reportShareStatuses.value = nextStatuses
-    if (activeReportId.value === reportId) {
+    if (reports.value.length === 0) {
+      const fresh = createDefaultReport()
+      reports.value = [fresh]
+      activeReportId.value = fresh.id
+      selectedCompany.value = ''
+      ownerShareStatus.value = null
+    } else if (activeReportId.value === reportId) {
       activeReportId.value = reports.value[0].id
       selectedCompany.value = reports.value[0].clientName.trim()
       ownerShareStatus.value = reportShareStatuses.value[reports.value[0].id] ?? null
@@ -1472,6 +1493,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       void shareApi
         .deleteOwnerServerReport({
           reportId,
+          fileName: targetFileName,
           creatorKey: ownerKey.value,
           jiraIdentity: currentJiraIdentity(),
         })
@@ -1515,7 +1537,22 @@ export function createReportStore(options: ReportStoreOptions = {}) {
           try {
             const meta = await jiraService.fetchMetadata({ forceRefresh: true })
             jiraSpaces.value = meta.spaces
-            rememberDiscoveredJiraCompanies(meta.companies, info.siteUrl)
+            const fromCurrentTickets = extractCompaniesFromTickets(jiraTickets.value)
+            const shouldReplaceAll =
+              meta.companies.length > 0 && jiraCompanyScope.value === 'ALL'
+            if (shouldReplaceAll) {
+              rememberDiscoveredJiraCompanies(
+                [...meta.companies, ...fromCurrentTickets],
+                info.siteUrl,
+                true,
+              )
+            } else {
+              rememberDiscoveredJiraCompanies(
+                [...meta.companies, ...fromCurrentTickets],
+                info.siteUrl,
+                false,
+              )
+            }
           } catch {
             jiraSpaces.value = []
           }
@@ -2149,6 +2186,54 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       if (typeof res.defaultSheetViewUrl === 'string') {
         defaultSheetViewUrl.value = res.defaultSheetViewUrl
       }
+      if (typeof res.deleteCallbackUrl === 'string' && res.deleteCallbackUrl) {
+        deleteCallbackUrl.value = res.deleteCallbackUrl
+      }
+
+      const deletedSet = new Set(Array.isArray(res.deletedReportIds) ? res.deletedReportIds : [])
+      let removedRemotelyCount = 0
+      let changedLocalList = false
+      if (deletedSet.size > 0) {
+        const nextStatusesAfterDel = { ...reportShareStatuses.value }
+        const kept: ReportDocument[] = []
+        for (const r of reports.value) {
+          if (deletedSet.has(r.id)) {
+            changedLocalList = true
+            delete nextStatusesAfterDel[r.id]
+            if (!locallyDeletedIds.has(r.id)) {
+              removedRemotelyCount += 1
+            }
+          } else {
+            kept.push(r)
+          }
+        }
+        reportShareStatuses.value = nextStatusesAfterDel
+        if (changedLocalList) {
+          if (kept.length === 0) {
+            const fresh = createDefaultReport()
+            reports.value = [fresh]
+            activeReportId.value = fresh.id
+            selectedCompany.value = ''
+          } else {
+            reports.value = kept
+            if (!reports.value.some((r) => r.id === activeReportId.value)) {
+              activeReportId.value = reports.value[0].id
+              selectedCompany.value = reports.value[0].clientName.trim()
+            }
+          }
+          ownerShareStatus.value = reportShareStatuses.value[activeReportId.value] ?? null
+          persist(false)
+          ensureTickerRunning()
+          if (removedRemotelyCount > 0) {
+            pushToast(
+              'info',
+              removedRemotelyCount === 1 ? 'Report removed' : `${removedRemotelyCount} reports removed`,
+              'Its Excel sheet was deleted in OneDrive.',
+            )
+          }
+        }
+      }
+
       if (!Array.isArray(res.items) || res.items.length === 0) {
         return
       }
@@ -2160,14 +2245,29 @@ export function createReportStore(options: ReportStoreOptions = {}) {
         !reports.value[0].clientName.trim() &&
         reports.value[0].records.length === 0
 
-      let mergedList = hasOnlyEmptyPlaceholder ? [] : [...reports.value]
+      const mergedList = hasOnlyEmptyPlaceholder ? [] : [...reports.value]
       for (const item of res.items) {
+        if (deletedSet.has(item.report.id)) continue
         nextStatuses[item.report.id] = item.status
         const existingEntry = hasOnlyEmptyPlaceholder ? undefined : byId.get(item.report.id)
+        const serverSheetUrl =
+          typeof item.report.sheetViewUrl === 'string' &&
+          /^https:\/\/.+/i.test(item.report.sheetViewUrl.trim()) &&
+          !/\/:f:\//i.test(item.report.sheetViewUrl)
+            ? item.report.sheetViewUrl.trim()
+            : undefined
         if (!existingEntry) {
-          mergedList.push(item.report)
+          mergedList.push({ ...item.report, sheetViewUrl: serverSheetUrl })
         } else if ((item.report.updatedAt || '') > (existingEntry.report.updatedAt || '')) {
-          mergedList[existingEntry.idx] = item.report
+          mergedList[existingEntry.idx] = {
+            ...item.report,
+            sheetViewUrl: serverSheetUrl ?? existingEntry.report.sheetViewUrl,
+          }
+        } else if (serverSheetUrl && existingEntry.report.sheetViewUrl !== serverSheetUrl) {
+          mergedList[existingEntry.idx] = {
+            ...existingEntry.report,
+            sheetViewUrl: serverSheetUrl,
+          }
         }
       }
 
@@ -2451,6 +2551,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     shareUpdatedAt,
     shareWebhookConfigured,
     defaultSheetViewUrl,
+    deleteCallbackUrl,
     effectiveSheetViewUrl,
     ownerShareStatus,
     reportShareStatuses,

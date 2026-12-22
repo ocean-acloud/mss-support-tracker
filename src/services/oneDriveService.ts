@@ -55,6 +55,7 @@ export function buildTeamsWebhookBody(
 
   return {
     type: 'message',
+    action: 'upsert',
     attachments: [
       {
         contentType: 'application/vnd.microsoft.card.adaptive',

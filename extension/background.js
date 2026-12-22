@@ -1,3 +1,4 @@
+const EXTENSION_VERSION = '1.1.0'
 const fieldDiscoveryCache = new Map()
 const metadataCache = new Map()
 const METADATA_CACHE_TTL_MS = 5 * 60 * 1000
@@ -36,6 +37,48 @@ function fieldPriorityScore(nameLower) {
   return 10
 }
 
+function companyFieldPriorityScore(nameLower) {
+  if (nameLower === 'company' || nameLower === 'companies' || nameLower === 'company name') return 0
+  if (nameLower === 'client' || nameLower === 'clients' || nameLower === 'client name') return 1
+  if (
+    nameLower === 'customer' ||
+    nameLower === 'customers' ||
+    nameLower === 'customer name' ||
+    nameLower === 'end customer' ||
+    nameLower === 'end client'
+  ) {
+    return 2
+  }
+  if (nameLower === 'account' || nameLower === 'account name') return 3
+  if (nameLower === 'organization' || nameLower === 'organisation' || nameLower === 'organization name') {
+    return 4
+  }
+  return 10
+}
+
+const EXCLUDED_COMPANY_NAME_TOKENS = [
+  'request',
+  'type',
+  'portal',
+  'satisfaction',
+  'feedback',
+  'impact',
+  'sentiment',
+  'tier',
+  'contact',
+  'email',
+  'phone',
+  'url',
+  'id',
+  'code',
+  'number',
+  'date',
+  'manager',
+  'lead',
+  'owner',
+  'engineer',
+]
+
 async function discoverCustomFields(baseUrl) {
   if (fieldDiscoveryCache.has(baseUrl)) {
     return fieldDiscoveryCache.get(baseUrl)
@@ -43,6 +86,8 @@ async function discoverCustomFields(baseUrl) {
 
   const fallback = {
     companyFieldIds: ['customfield_10002'],
+    customCompanyFieldIds: [],
+    jsmOrgFieldIds: ['customfield_10002'],
     companyFieldNames: ['Organizations'],
     hasJsmOrgField: false,
     customCompanyFields: [],
@@ -69,46 +114,54 @@ async function discoverCustomFields(baseUrl) {
       return fallback
     }
 
-    const companyFieldIds = []
-    const companyFieldNames = []
-    let hasJsmOrgField = false
+    const jsmOrgFieldIds = []
     const customCompanyFields = []
     const serviceTypeFieldIds = []
     const cascadingEntries = []
     const categoryEntries = []
     const subCategoryFieldIds = []
+    let hasJsmOrgField = false
 
     for (const f of fields) {
       if (!f || !f.id) continue
+      const schemaType = f.schema && f.schema.type ? String(f.schema.type).toLowerCase() : ''
+      const schemaItems = f.schema && f.schema.items ? String(f.schema.items).toLowerCase() : ''
       const customSchema = f.schema && f.schema.custom ? String(f.schema.custom) : ''
-      const nameLower = typeof f.name === 'string' ? f.name.trim().toLowerCase() : ''
+      const nameTrimmed = typeof f.name === 'string' ? f.name.trim() : ''
+      const nameLower = nameTrimmed.toLowerCase()
       const isCustomField = Boolean(f.custom) || String(f.id).startsWith('customfield_')
 
       const isJsmOrg = customSchema === 'com.atlassian.servicedesk:sd-customer-organizations'
-      const isCompanyNamed =
-        nameLower === 'organization' ||
-        nameLower === 'organizations' ||
-        nameLower === 'company' ||
-        nameLower === 'companies' ||
-        nameLower === 'client' ||
-        nameLower === 'customer'
+      if (isJsmOrg) {
+        hasJsmOrgField = true
+        jsmOrgFieldIds.push(f.id)
+        continue
+      }
 
-      if (isJsmOrg || isCompanyNamed) {
-        companyFieldIds.push(f.id)
-        if (typeof f.name === 'string' && f.name.trim()) {
-          companyFieldNames.push(f.name.trim())
-        }
-        if (isJsmOrg) {
-          hasJsmOrgField = true
-        } else if (typeof f.id === 'string' && f.id.startsWith('customfield_')) {
-          const numId = f.id.slice('customfield_'.length)
-          if (/^\d+$/.test(numId)) {
-            customCompanyFields.push({
-              id: f.id,
-              numId,
-              isText: customSchema.includes(':textfield'),
-            })
-          }
+      if (isCustomField) {
+        const isNonCompanyType =
+          schemaType === 'user' ||
+          schemaType === 'number' ||
+          schemaType === 'date' ||
+          schemaType === 'datetime' ||
+          schemaItems === 'user'
+        const hasExcludedToken = EXCLUDED_COMPANY_NAME_TOKENS.some((tok) =>
+          nameLower.includes(tok),
+        )
+        const score = companyFieldPriorityScore(nameLower)
+
+        if (!isNonCompanyType && !hasExcludedToken && score < 10 && typeof f.id === 'string') {
+          const numId = f.id.startsWith('customfield_')
+            ? f.id.slice('customfield_'.length)
+            : ''
+          customCompanyFields.push({
+            id: f.id,
+            numId: /^\d+$/.test(numId) ? numId : '',
+            name: nameTrimmed || f.id,
+            isText: customSchema.includes(':textfield'),
+            customSchema,
+            score,
+          })
         }
       }
 
@@ -166,16 +219,28 @@ async function discoverCustomFields(baseUrl) {
       }
     }
 
+    customCompanyFields.sort((a, b) => a.score - b.score || a.name.localeCompare(b.name))
     cascadingEntries.sort((a, b) => a.score - b.score)
     categoryEntries.sort((a, b) => a.score - b.score)
 
+    const customCompanyFieldIds = Array.from(new Set(customCompanyFields.map((c) => c.id)))
+    const uniqueJsmOrgFieldIds = Array.from(new Set(jsmOrgFieldIds))
+    const companyFieldIds =
+      customCompanyFieldIds.length > 0
+        ? customCompanyFieldIds
+        : uniqueJsmOrgFieldIds.length > 0
+          ? uniqueJsmOrgFieldIds
+          : fallback.companyFieldIds
+    const companyFieldNames =
+      customCompanyFields.length > 0
+        ? Array.from(new Set(customCompanyFields.map((c) => c.name)))
+        : fallback.companyFieldNames
+
     const discovered = {
-      companyFieldIds:
-        companyFieldIds.length > 0 ? Array.from(new Set(companyFieldIds)) : fallback.companyFieldIds,
-      companyFieldNames:
-        companyFieldNames.length > 0
-          ? Array.from(new Set(companyFieldNames))
-          : fallback.companyFieldNames,
+      companyFieldIds,
+      customCompanyFieldIds,
+      jsmOrgFieldIds: uniqueJsmOrgFieldIds,
+      companyFieldNames,
       hasJsmOrgField,
       customCompanyFields,
       serviceTypeFieldIds: Array.from(new Set(serviceTypeFieldIds)),
@@ -205,8 +270,42 @@ function extractTextFromField(val) {
     if (typeof val.value === 'string' && val.value.trim()) return val.value.trim()
     if (typeof val.name === 'string' && val.name.trim()) return val.name.trim()
     if (typeof val.label === 'string' && val.label.trim()) return val.label.trim()
+    if (typeof val.title === 'string' && val.title.trim()) return val.title.trim()
   }
   return ''
+}
+
+function extractAllTextsFromField(val, renderedVal) {
+  const results = []
+  const collect = (node) => {
+    if (!node) return
+    if (typeof node === 'string') {
+      const cleaned = stripHtmlTags(node)
+      if (cleaned) results.push(cleaned)
+      return
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) collect(item)
+      return
+    }
+    if (typeof node === 'object') {
+      const text = extractTextFromField(node)
+      if (text) results.push(text)
+    }
+  }
+  collect(val)
+  if (results.length === 0 && renderedVal) {
+    if (typeof renderedVal === 'string') {
+      const parts = stripHtmlTags(renderedVal)
+        .split(/\s*,\s*/)
+        .map((p) => p.trim())
+        .filter(Boolean)
+      for (const p of parts) results.push(p)
+    } else {
+      collect(renderedVal)
+    }
+  }
+  return results
 }
 
 function extractCategoryPair(fields, discovered) {
@@ -278,6 +377,7 @@ async function getJiraSession() {
   if (!baseUrl) {
     return {
       status: 'missing',
+      extensionVersion: EXTENSION_VERSION,
       message:
         'Open a Jira Cloud tab (*.atlassian.net) and sign in, or set your Jira URL in the extension popup.',
     }
@@ -294,6 +394,7 @@ async function getJiraSession() {
       return {
         status: 'expired',
         siteUrl: baseUrl,
+        extensionVersion: EXTENSION_VERSION,
         message: 'Your Jira browser session is expired or not signed in. Sign in to Jira and retry.',
       }
     }
@@ -302,6 +403,7 @@ async function getJiraSession() {
       return {
         status: 'error',
         siteUrl: baseUrl,
+        extensionVersion: EXTENSION_VERSION,
         message: `Jira returned HTTP ${res.status} while checking session.`,
       }
     }
@@ -312,11 +414,13 @@ async function getJiraSession() {
       userDisplayName: user.displayName || user.name || 'Jira User',
       userEmail: user.emailAddress || '',
       siteUrl: baseUrl,
+      extensionVersion: EXTENSION_VERSION,
     }
   } catch (err) {
     return {
       status: 'error',
       siteUrl: baseUrl,
+      extensionVersion: EXTENSION_VERSION,
       message: err instanceof Error ? err.message : 'Unable to reach Jira site.',
     }
   }
@@ -440,13 +544,140 @@ async function fetchServiceDeskIds(baseUrl) {
   return ids
 }
 
-async function fetchOrganizations(baseUrl, discovered) {
+async function fetchCreateMetaCompanyOptions(baseUrl, customFieldIdSet, projectKeys, companies) {
+  const batchSize = 5
+  for (let i = 0; i < projectKeys.length; i += batchSize) {
+    const batch = projectKeys.slice(i, i + batchSize)
+    await Promise.all(
+      batch.map(async (pKey) => {
+        try {
+          const typesRes = await fetch(
+            `${baseUrl}/rest/api/3/issue/createmeta/${encodeURIComponent(pKey)}/issuetypes?maxResults=50`,
+            {
+              method: 'GET',
+              credentials: 'include',
+              headers: { Accept: 'application/json' },
+            },
+          )
+          if (!typesRes.ok) return
+          const typesData = await typesRes.json()
+          const issueTypes = Array.isArray(typesData.issueTypes)
+            ? typesData.issueTypes
+            : Array.isArray(typesData.values)
+              ? typesData.values
+              : []
+          const sampleTypes = issueTypes.slice(0, 3)
+
+          await Promise.all(
+            sampleTypes.map(async (it) => {
+              const typeId = it && (it.id || it.issueTypeId)
+              if (!typeId) return
+              try {
+                const fieldsRes = await fetch(
+                  `${baseUrl}/rest/api/3/issue/createmeta/${encodeURIComponent(pKey)}/issuetypes/${encodeURIComponent(String(typeId))}?maxResults=200`,
+                  {
+                    method: 'GET',
+                    credentials: 'include',
+                    headers: { Accept: 'application/json' },
+                  },
+                )
+                if (!fieldsRes.ok) return
+                const fieldsData = await fieldsRes.json()
+                const fieldList = Array.isArray(fieldsData.fields)
+                  ? fieldsData.fields
+                  : Array.isArray(fieldsData.values)
+                    ? fieldsData.values
+                    : []
+                for (const field of fieldList) {
+                  const fid = field && (field.fieldId || field.key)
+                  if (!fid || !customFieldIdSet.has(fid)) continue
+                  const allowed = Array.isArray(field.allowedValues) ? field.allowedValues : []
+                  for (const opt of allowed) {
+                    const label = extractTextFromField(opt)
+                    if (label) companies.add(label)
+                  }
+                }
+              } catch {
+                // Ignore issue type createmeta failure
+              }
+            }),
+          )
+        } catch {
+          // Ignore project createmeta failure
+        }
+      }),
+    )
+  }
+}
+
+async function fetchJqlAutocompleteCompanies(baseUrl, customCompanyFields, companies) {
+  const prefixes = [
+    '',
+    'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm',
+    'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
+    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+  ]
+  const chunkSize = 9
+
+  for (const cf of customCompanyFields) {
+    for (let i = 0; i < prefixes.length; i += chunkSize) {
+      const chunk = prefixes.slice(i, i + chunkSize)
+      await Promise.all(
+        chunk.map(async (prefix) => {
+          try {
+            const url = `${baseUrl}/rest/api/3/jql/autocompletedata/suggestions?fieldName=${encodeURIComponent(cf.name)}&fieldValue=${encodeURIComponent(prefix)}`
+            const res = await fetch(url, {
+              method: 'GET',
+              credentials: 'include',
+              headers: { Accept: 'application/json' },
+            })
+            if (!res.ok) return
+            const data = await res.json()
+            const results = Array.isArray(data.results) ? data.results : []
+            for (const item of results) {
+              const rawVal = stripHtmlTags(item?.value || '').replace(/^"|"$/g, '').trim()
+              const rawDisplay = stripHtmlTags(item?.displayName || '')
+                .replace(/\s+-\s+\(cf\[\d+\]\)$/i, '')
+                .replace(/^"|"$/g, '')
+                .trim()
+              const candidate =
+                rawVal && !/^\d+$/.test(rawVal) ? rawVal : rawDisplay
+              const lower = candidate.toLowerCase()
+              if (candidate && lower !== 'empty' && lower !== 'null') {
+                companies.add(candidate)
+              }
+            }
+          } catch {
+            // Ignore autocomplete chunk failure
+          }
+        }),
+      )
+    }
+  }
+}
+
+async function fetchExactCompanies(baseUrl, discovered, spaces, spaceKey) {
   const companies = new Set()
 
-  // Source 1: Global JSM Organizations (fixed pagination across all pages)
-  await paginateJsmOrganizations(`${baseUrl}/rest/servicedeskapi/organization`, companies)
+  // Strictly pull from custom Company/Client/Customer ticket fields when present.
+  // Never mix in JSM built-in Organizations portal records (which often hold full legal entity names).
+  if (discovered && Array.isArray(discovered.customCompanyFields) && discovered.customCompanyFields.length > 0) {
+    const customFieldIdSet = new Set(discovered.customCompanyFields.map((c) => c.id))
+    const projectKeys =
+      spaceKey && spaceKey !== 'ALL'
+        ? [spaceKey]
+        : (Array.isArray(spaces) ? spaces : []).map((s) => s.key).filter(Boolean).slice(0, 20)
 
-  // Source 2: Per-Service-Desk JSM Organizations (catches project-scoped orgs)
+    await Promise.all([
+      fetchCreateMetaCompanyOptions(baseUrl, customFieldIdSet, projectKeys, companies),
+      fetchJqlAutocompleteCompanies(baseUrl, discovered.customCompanyFields, companies),
+    ])
+
+    return Array.from(companies).sort((a, b) => a.localeCompare(b))
+  }
+
+  // Fallback ONLY for pure JSM sites that have no custom Company/Client/Customer field
+  await paginateJsmOrganizations(`${baseUrl}/rest/servicedeskapi/organization`, companies)
   const sdIds = await fetchServiceDeskIds(baseUrl)
   await Promise.all(
     sdIds.slice(0, 15).map((sdId) =>
@@ -455,34 +686,6 @@ async function fetchOrganizations(baseUrl, discovered) {
         companies,
       ),
     ),
-  )
-
-  // Source 3: JQL Autocomplete Suggestions for custom Company/Organization fields
-  const fieldNames = new Set(['Organizations', ...((discovered && discovered.companyFieldNames) || [])])
-  await Promise.all(
-    Array.from(fieldNames).map(async (fieldName) => {
-      try {
-        const res = await fetch(
-          `${baseUrl}/rest/api/3/jql/autocompletedata/suggestions?fieldName=${encodeURIComponent(fieldName)}`,
-          {
-            method: 'GET',
-            credentials: 'include',
-            headers: { Accept: 'application/json' },
-          },
-        )
-        if (!res.ok) return
-        const data = await res.json()
-        const results = Array.isArray(data.results) ? data.results : []
-        for (const item of results) {
-          const candidate = stripHtmlTags(item?.displayName || item?.value || '')
-          if (candidate && candidate.toLowerCase() !== 'empty' && candidate.toLowerCase() !== 'null') {
-            companies.add(candidate.replace(/^"|"$/g, ''))
-          }
-        }
-      } catch {
-        // Ignore autocomplete failure
-      }
-    }),
   )
 
   return Array.from(companies).sort((a, b) => a.localeCompare(b))
@@ -495,19 +698,22 @@ async function getJiraMetadata(payload) {
   }
 
   const forceRefresh = Boolean(payload && payload.forceRefresh)
-  const cached = metadataCache.get(baseUrl)
+  const spaceKey =
+    payload && typeof payload.spaceKey === 'string' && payload.spaceKey.trim() && payload.spaceKey !== 'ALL'
+      ? payload.spaceKey.trim()
+      : ''
+  const cacheKey = `${baseUrl}::${spaceKey || 'ALL'}`
+  const cached = metadataCache.get(cacheKey)
   if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
     return { spaces: cached.spaces, companies: cached.companies }
   }
 
   const discovered = await discoverCustomFields(baseUrl)
-  const [spaces, companies] = await Promise.all([
-    fetchSpaces(baseUrl),
-    fetchOrganizations(baseUrl, discovered),
-  ])
+  const spaces = await fetchSpaces(baseUrl)
+  const companies = await fetchExactCompanies(baseUrl, discovered, spaces, spaceKey)
 
   const orgSetLower = new Set(companies.map((c) => c.toLowerCase()))
-  metadataCache.set(baseUrl, {
+  metadataCache.set(cacheKey, {
     spaces,
     companies,
     orgSetLower,
@@ -517,14 +723,15 @@ async function getJiraMetadata(payload) {
   return { spaces, companies }
 }
 
-async function getCachedOrgSetLower(baseUrl, discovered) {
-  const cached = metadataCache.get(baseUrl)
+async function getCachedOrgSetLower(baseUrl, discovered, spaces) {
+  const cacheKey = `${baseUrl}::ALL`
+  const cached = metadataCache.get(cacheKey)
   if (cached && cached.expiresAt > Date.now() && cached.orgSetLower) {
     return cached.orgSetLower
   }
-  const companies = await fetchOrganizations(baseUrl, discovered)
+  const companies = await fetchExactCompanies(baseUrl, discovered, spaces || [], '')
   const orgSetLower = new Set(companies.map((c) => c.toLowerCase()))
-  metadataCache.set(baseUrl, {
+  metadataCache.set(cacheKey, {
     spaces: cached ? cached.spaces : [],
     companies,
     orgSetLower,
@@ -535,21 +742,24 @@ async function getCachedOrgSetLower(baseUrl, discovered) {
 
 function mapJiraIssue(issue, discovered, baseUrl) {
   const fields = issue.fields || {}
+  const renderedFields = issue.renderedFields || {}
   const spaceName = fields.project && fields.project.name ? String(fields.project.name) : ''
   const spaceKey = fields.project && fields.project.key ? String(fields.project.key) : ''
 
-  // Extract ALL Company names strictly from Organization / Company custom fields — never fall back to Space (project.name)
+  // Extract ALL Company names strictly from custom Company/Client/Customer ticket fields when present.
+  // Only fall back to JSM Organizations when no custom company field exists on the Jira instance.
+  const activeCompanyFieldIds =
+    Array.isArray(discovered.customCompanyFieldIds) && discovered.customCompanyFieldIds.length > 0
+      ? discovered.customCompanyFieldIds
+      : Array.isArray(discovered.jsmOrgFieldIds) && discovered.jsmOrgFieldIds.length > 0
+        ? discovered.jsmOrgFieldIds
+        : discovered.companyFieldIds
+
   const companySet = new Set()
-  for (const fieldId of discovered.companyFieldIds) {
-    const raw = fields[fieldId]
-    if (Array.isArray(raw)) {
-      for (const item of raw) {
-        const extracted = extractTextFromField(item)
-        if (extracted) companySet.add(extracted)
-      }
-    } else {
-      const extracted = extractTextFromField(raw)
-      if (extracted) companySet.add(extracted)
+  for (const fieldId of activeCompanyFieldIds) {
+    const vals = extractAllTextsFromField(fields[fieldId], renderedFields[fieldId])
+    for (const v of vals) {
+      if (v) companySet.add(v)
     }
   }
   const companies = Array.from(companySet)
@@ -653,32 +863,47 @@ async function fetchJiraTickets(payload) {
           ? 'all'
           : '365d'
 
+  const hasNonStandardCompanyField =
+    Array.isArray(discovered.customCompanyFields) &&
+    discovered.customCompanyFields.some((cf) => {
+      const s = (cf.customSchema || '').toLowerCase()
+      return s && !s.includes(':select') && !s.includes(':multiselect') && !s.includes(':textfield')
+    })
+  const expandPart = hasNonStandardCompanyField ? '&expand=renderedFields' : ''
+
   const candidateQueries = []
   if (pageMode && payload && typeof payload.activeJql === 'string' && payload.activeJql.trim()) {
-    candidateQueries.push({ jql: payload.activeJql.trim(), companyScoped: payload.activeJql.includes('Organizations =') })
+    const active = payload.activeJql.trim()
+    candidateQueries.push({
+      jql: active,
+      companyScoped: active.includes('Organizations =') || active.includes('cf['),
+    })
   } else {
     const spaceClause = spaceKey ? `project = "${spaceKey}"` : ''
 
     if (company) {
       const escapedCompany = escapeJqlValue(company)
-      let isKnownOrg = false
-      if (discovered.hasJsmOrgField) {
-        const orgSetLower = await getCachedOrgSetLower(baseUrl, discovered)
-        isKnownOrg = orgSetLower.has(company.toLowerCase())
-      }
-
-      if (isKnownOrg) {
-        const dateClause = buildDateClause(dateRange, true)
-        candidateQueries.push({
-          jql: buildJql([spaceClause, `Organizations = "${escapedCompany}"`, dateClause]),
-          companyScoped: true,
-        })
-      } else if (Array.isArray(discovered.customCompanyFields) && discovered.customCompanyFields.length > 0) {
-        const dateClause = buildDateClause(dateRange, true)
-        for (const cf of discovered.customCompanyFields) {
-          const op = cf.isText ? '~' : '='
+      const dateClause = buildDateClause(dateRange, true)
+      if (Array.isArray(discovered.customCompanyFields) && discovered.customCompanyFields.length > 0) {
+        const cfClauses = discovered.customCompanyFields
+          .filter((cf) => cf.numId)
+          .map((cf) => `cf[${cf.numId}] ${cf.isText ? '~' : '='} "${escapedCompany}"`)
+        if (cfClauses.length === 1) {
           candidateQueries.push({
-            jql: buildJql([spaceClause, `cf[${cf.numId}] ${op} "${escapedCompany}"`, dateClause]),
+            jql: buildJql([spaceClause, cfClauses[0], dateClause]),
+            companyScoped: true,
+          })
+        } else if (cfClauses.length > 1) {
+          candidateQueries.push({
+            jql: buildJql([spaceClause, `(${cfClauses.join(' OR ')})`, dateClause]),
+            companyScoped: true,
+          })
+        }
+      } else if (discovered.hasJsmOrgField) {
+        const orgSetLower = await getCachedOrgSetLower(baseUrl, discovered)
+        if (orgSetLower.has(company.toLowerCase())) {
+          candidateQueries.push({
+            jql: buildJql([spaceClause, `Organizations = "${escapedCompany}"`, dateClause]),
             companyScoped: true,
           })
         }
@@ -703,7 +928,7 @@ async function fetchJiraTickets(payload) {
     const tokenPart = pageToken ? `&nextPageToken=${encodeURIComponent(pageToken)}` : ''
 
     for (const candidate of candidateQueries) {
-      const url = `${baseUrl}/rest/api/3/search/jql?jql=${encodeURIComponent(candidate.jql)}&maxResults=100&fields=${encodeURIComponent(fieldsParam)}${tokenPart}`
+      const url = `${baseUrl}/rest/api/3/search/jql?jql=${encodeURIComponent(candidate.jql)}&maxResults=100&fields=${encodeURIComponent(fieldsParam)}${expandPart}${tokenPart}`
       try {
         const res = await fetch(url, {
           method: 'GET',
@@ -756,7 +981,7 @@ async function fetchJiraTickets(payload) {
 
     for (let page = 0; page < 30; page++) {
       const tokenPart = nextPageToken ? `&nextPageToken=${encodeURIComponent(nextPageToken)}` : ''
-      const url = `${baseUrl}/rest/api/3/search/jql?jql=${encodeURIComponent(candidate.jql)}&maxResults=100&fields=${encodeURIComponent(fieldsParam)}${tokenPart}`
+      const url = `${baseUrl}/rest/api/3/search/jql?jql=${encodeURIComponent(candidate.jql)}&maxResults=100&fields=${encodeURIComponent(fieldsParam)}${expandPart}${tokenPart}`
       try {
         const res = await fetch(url, {
           method: 'GET',
