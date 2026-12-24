@@ -128,15 +128,33 @@
     background-color: rgba(99, 102, 241, 0.16);
   }
 
-  /* Keep sticky row action & highlighted time spent cells opaque so scrolled text never bleeds through */
+  /* Keep sticky row action & highlighted time spent cells 100% opaque so scrolled text never bleeds through */
   html.dark th.sticky.bg-indigo-50,
   html.dark td.sticky.bg-indigo-50,
-  html.dark td.sticky.bg-indigo-50\/90 {
+  html.dark td.sticky.bg-indigo-50\/90,
+  html.dark .sticky-time-cell {
     background-color: #18203a;
   }
 
-  html.dark td.sticky.bg-indigo-100 {
+  html.dark td.sticky.bg-indigo-100,
+  html.dark .sticky-time-cell-active {
     background-color: #1f294d;
+  }
+
+  html.dark .sticky-actions-header {
+    background-color: #172033;
+  }
+
+  html.dark .sticky-actions-cell {
+    background-color: #131b2b;
+  }
+
+  html.dark .group:hover .sticky-actions-cell {
+    background-color: #1e293b;
+  }
+
+  html.dark .sticky-actions-cell-active {
+    background-color: #1c2440;
   }
 
   html.dark .bg-indigo-100 {
