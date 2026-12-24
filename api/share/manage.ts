@@ -9,6 +9,7 @@ import {
   deleteShareRecord,
   generateSessionSecret,
   generateShareToken,
+  generateViewShareToken,
   getClientIp,
   getEffectiveDefaultSheetViewUrl,
   getPasscodeLockStatus,
@@ -55,6 +56,9 @@ interface ManageRequestBody {
     | 'create'
     | 'regenerate'
     | 'revoke'
+    | 'createView'
+    | 'regenerateView'
+    | 'revokeView'
     | 'setPasscode'
     | 'setDefaultSheetViewUrl'
     | 'setLocalWebhook'
@@ -84,6 +88,8 @@ function buildStatusPayload(
     exists: Boolean(record),
     active: Boolean(record && !record.revoked && record.token),
     token: record && !record.revoked ? record.token : null,
+    viewActive: Boolean(record && !record.viewRevoked && record.viewToken),
+    viewToken: record && !record.viewRevoked && record.viewToken ? record.viewToken : null,
     version: record?.version ?? 0,
     updatedAt: record?.updatedAt ?? null,
     hasPasscode: Boolean(record?.passcodeHash),
@@ -713,7 +719,95 @@ async function handleManageRequest(req: IncomingMessage, res: ServerResponse): P
     }
     sendJson(res, 200, {
       creatorKey: identity.creatorKey,
-      ...buildStatusPayload(nextRecord, webhookConfigured, defaultSheetViewUrl),
+      ...buildStatusPayload(nextRecord, webhookConfigured, defaultSheetViewUrl, deleteCallbackUrl),
+    })
+    return
+  }
+
+  if (action === 'createView' || action === 'regenerateView') {
+    const sourceReport = body.report ?? existing?.report
+    if (!sourceReport) {
+      sendJson(res, 400, { error: 'report payload is required to create a view-only link.' })
+      return
+    }
+    if (action === 'createView' && existing && !existing.viewRevoked && existing.viewToken) {
+      sendJson(res, 200, {
+        creatorKey: identity.creatorKey,
+        ...buildStatusPayload(existing, webhookConfigured, defaultSheetViewUrl, deleteCallbackUrl),
+      })
+      return
+    }
+
+    const cleanSheetUrl = isValidSheetFileUrl(sourceReport.sheetViewUrl) || undefined
+    const resolvedFileName =
+      safeRequestedFileName ||
+      existing?.lastSyncedFileName ||
+      buildServerReportExcel(sourceReport).fileName
+    const nowIso = new Date().toISOString()
+    const prevViewToken = existing?.viewToken
+    const nextRecord: ShareRecord = existing
+      ? {
+          ...existing,
+          viewToken: generateViewShareToken(),
+          viewRevoked: false,
+          updatedAt: nowIso,
+          creatorHash,
+          jiraOwnerHash,
+          defaultSheetViewUrl: defaultSheetViewUrl || undefined,
+          lastSyncedFileName: resolvedFileName,
+        }
+      : {
+          reportId,
+          token: '',
+          revoked: true,
+          viewToken: generateViewShareToken(),
+          viewRevoked: false,
+          version: 1,
+          report: {
+            ...sourceReport,
+            id: reportId,
+            sheetViewUrl: cleanSheetUrl,
+            updatedAt: nowIso,
+          },
+          updatedAt: nowIso,
+          sessionSecret: generateSessionSecret(),
+          creatorHash,
+          jiraOwnerHash,
+          defaultSheetViewUrl: defaultSheetViewUrl || undefined,
+          lastSyncedFileName: resolvedFileName,
+        }
+    await saveShareRecord(nextRecord, undefined, prevViewToken)
+    await registerReportForCreator(reportId, creatorHash, jiraOwnerHash)
+    sendJson(res, 200, {
+      creatorKey: identity.creatorKey,
+      ...buildStatusPayload(nextRecord, webhookConfigured, defaultSheetViewUrl, deleteCallbackUrl),
+    })
+    return
+  }
+
+  if (action === 'revokeView') {
+    if (!existing) {
+      sendJson(res, 200, {
+        creatorKey: identity.creatorKey,
+        ...buildStatusPayload(null, webhookConfigured, defaultSheetViewUrl, deleteCallbackUrl),
+      })
+      return
+    }
+    const prevViewToken = existing.viewToken
+    const nextRecord: ShareRecord = {
+      ...existing,
+      viewRevoked: true,
+      viewToken: '',
+      updatedAt: new Date().toISOString(),
+      creatorHash,
+      jiraOwnerHash,
+      defaultSheetViewUrl: defaultSheetViewUrl || undefined,
+    }
+    await saveShareRecord(nextRecord, undefined, prevViewToken)
+    await registerReportForCreator(reportId, creatorHash, jiraOwnerHash)
+    sendJson(res, 200, {
+      creatorKey: identity.creatorKey,
+      ...buildStatusPayload(nextRecord, webhookConfigured, defaultSheetViewUrl, deleteCallbackUrl),
     })
     return
   }
@@ -732,7 +826,7 @@ async function handleManageRequest(req: IncomingMessage, res: ServerResponse): P
       ...existing,
       revoked: true,
       token: '',
-      sessionSecret: generateSessionSecret(),
+      sessionSecret: existing.viewToken && !existing.viewRevoked ? existing.sessionSecret : generateSessionSecret(),
       updatedAt: new Date().toISOString(),
       creatorHash,
       jiraOwnerHash,

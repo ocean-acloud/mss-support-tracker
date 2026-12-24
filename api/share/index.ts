@@ -9,12 +9,12 @@ import {
   getEffectiveDefaultSheetViewUrl,
   getPasscodeLockStatus,
   getServerTeamsWebhook,
-  getShareRecordByToken,
   mergeSharedReports,
   readCreatorHashOnly,
   readJsonBody,
   recordPasscodeFailure,
   resolvePublicAppOrigin,
+  resolveShareToken,
   saveShareRecord,
   sendJson,
   setShareAuthCookie,
@@ -75,12 +75,13 @@ async function handleShareRequest(req: IncomingMessage, res: ServerResponse): Pr
     return
   }
 
-  const record = await getShareRecordByToken(token)
-  if (!record) {
+  const resolved = await resolveShareToken(token)
+  if (!resolved) {
     clearShareAuthCookie(req, res)
     sendJson(res, 403, { error: 'This share link is invalid or has been revoked.' })
     return
   }
+  const { record, accessMode } = resolved
 
   const webhook = await getServerTeamsWebhook()
   const webhookConfigured = Boolean(webhook)
@@ -103,11 +104,15 @@ async function handleShareRequest(req: IncomingMessage, res: ServerResponse): Pr
     }
 
     if (body.action === 'ensureSheet') {
+      if (accessMode === 'view') {
+        sendJson(res, 200, { ok: true, synced: false, version: record.version, accessMode })
+        return
+      }
       const reqCreatorHash = readCreatorHashOnly(req)
       const hasCreatorBypass = Boolean(
         reqCreatorHash && record.creatorHash && reqCreatorHash === record.creatorHash,
       )
-      if (record.passcodeHash && !verifyShareAuthCookie(req, record) && !hasCreatorBypass) {
+      if (record.passcodeHash && !verifyShareAuthCookie(req, record, token) && !hasCreatorBypass) {
         sendJson(res, 401, {
           error: 'Passcode required to access this shared report.',
           passcodeRequired: true,
@@ -155,6 +160,7 @@ async function handleShareRequest(req: IncomingMessage, res: ServerResponse): Pr
         webhookConfigured,
         defaultSheetViewUrl,
         hasPasscode: false,
+        accessMode,
       })
       return
     }
@@ -189,7 +195,7 @@ async function handleShareRequest(req: IncomingMessage, res: ServerResponse): Pr
     }
 
     await clearPasscodeFailures(token, clientIp)
-    setShareAuthCookie(req, res, record)
+    setShareAuthCookie(req, res, record, token)
     sendJson(res, 200, {
       report: record.report,
       version: record.version,
@@ -197,6 +203,7 @@ async function handleShareRequest(req: IncomingMessage, res: ServerResponse): Pr
       webhookConfigured,
       defaultSheetViewUrl,
       hasPasscode: true,
+      accessMode,
     })
     return
   }
@@ -206,7 +213,7 @@ async function handleShareRequest(req: IncomingMessage, res: ServerResponse): Pr
   const hasCreatorBypass = Boolean(
     reqCreatorHash && record.creatorHash && reqCreatorHash === record.creatorHash,
   )
-  const hasValidCookie = verifyShareAuthCookie(req, record)
+  const hasValidCookie = verifyShareAuthCookie(req, record, token)
   if (record.passcodeHash && !hasValidCookie && !hasCreatorBypass) {
     clearShareAuthCookie(req, res)
     sendJson(res, 401, {
@@ -217,7 +224,7 @@ async function handleShareRequest(req: IncomingMessage, res: ServerResponse): Pr
     return
   }
   if (record.passcodeHash && hasCreatorBypass && !hasValidCookie) {
-    setShareAuthCookie(req, res, record)
+    setShareAuthCookie(req, res, record, token)
   }
 
   if (req.method === 'GET') {
@@ -232,6 +239,7 @@ async function handleShareRequest(req: IncomingMessage, res: ServerResponse): Pr
         defaultSheetViewUrl,
         sheetViewUrl: record.report.sheetViewUrl,
         hasPasscode,
+        accessMode,
       })
       return
     }
@@ -242,11 +250,16 @@ async function handleShareRequest(req: IncomingMessage, res: ServerResponse): Pr
       webhookConfigured,
       defaultSheetViewUrl,
       hasPasscode,
+      accessMode,
     })
     return
   }
 
   if (req.method === 'PUT') {
+    if (accessMode === 'view') {
+      sendJson(res, 403, { error: 'This is a view-only share link. Editing is not permitted.' })
+      return
+    }
     if (!verifySameOrigin(req)) {
       sendJson(res, 403, { error: 'Cross-origin request denied.' })
       return

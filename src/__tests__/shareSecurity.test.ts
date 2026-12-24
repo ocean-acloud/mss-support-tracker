@@ -1024,6 +1024,71 @@ describe('shareStore security primitives', () => {
       expect((guestPut.data.report as { title: string }).title).toBe('Monthly MSS Report')
       expect(webhookCalls).toHaveLength(1)
       expect(webhookCalls[0].fileName).toBe('MSS-Report_Frontier-Wealth.xlsx')
+
+      // 7. Create independent view-only link without affecting the existing edit link
+      const viewCreated = await invoke(shareManageHandler, {
+        method: 'POST',
+        url: '/api/share/manage',
+        ip: '10.0.0.10',
+        headers: { cookie: cookieHeader, 'x-creator-key': creatorKey },
+        body: { action: 'createView', reportId: report.id, report },
+      })
+      expect(viewCreated.statusCode).toBe(200)
+      expect(viewCreated.data.active).toBe(true)
+      expect(viewCreated.data.token).toBe(token)
+      expect(viewCreated.data.viewActive).toBe(true)
+      const viewToken = String(viewCreated.data.viewToken)
+      expect(viewToken).toMatch(/^tkv_/)
+      expect(viewToken).not.toBe(token)
+
+      // View-only GET succeeds with accessMode: 'view'
+      const viewGet = await invoke(shareIndexHandler, {
+        method: 'GET',
+        url: `/api/share?token=${encodeURIComponent(viewToken)}`,
+        ip: '10.0.0.30',
+      })
+      expect(viewGet.statusCode).toBe(200)
+      expect(viewGet.data.accessMode).toBe('view')
+
+      // View-only PUT is rejected with 403 and never triggers webhook
+      webhookCalls.length = 0
+      const viewPut = await invoke(shareIndexHandler, {
+        method: 'PUT',
+        url: `/api/share?token=${encodeURIComponent(viewToken)}`,
+        ip: '10.0.0.30',
+        headers: { origin: 'https://app.example.com' },
+        body: { expectedVersion: viewGet.data.version, report },
+      })
+      expect(viewPut.statusCode).toBe(403)
+      expect(webhookCalls).toHaveLength(0)
+
+      // Revoking view-only link keeps edit link 100% active
+      const viewRevoked = await invoke(shareManageHandler, {
+        method: 'POST',
+        url: '/api/share/manage',
+        ip: '10.0.0.10',
+        headers: { cookie: cookieHeader, 'x-creator-key': creatorKey },
+        body: { action: 'revokeView', reportId: report.id },
+      })
+      expect(viewRevoked.statusCode).toBe(200)
+      expect(viewRevoked.data.viewActive).toBe(false)
+      expect(viewRevoked.data.active).toBe(true)
+      expect(viewRevoked.data.token).toBe(token)
+
+      const revokedViewGet = await invoke(shareIndexHandler, {
+        method: 'GET',
+        url: `/api/share?token=${encodeURIComponent(viewToken)}`,
+        ip: '10.0.0.30',
+      })
+      expect(revokedViewGet.statusCode).toBe(403)
+
+      const editStillWorks = await invoke(shareIndexHandler, {
+        method: 'GET',
+        url: `/api/share?token=${encodeURIComponent(token)}`,
+        ip: '10.0.0.20',
+      })
+      expect(editStillWorks.statusCode).toBe(200)
+      expect(editStillWorks.data.accessMode).toBe('edit')
     } finally {
       for (const k of envKeys) {
         if (saved[k] === undefined) delete process.env[k]

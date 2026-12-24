@@ -36,6 +36,7 @@ const props = defineProps<{
   isEditingRecord: boolean
   activeLockLabel: string | null
   isSharedMode: boolean
+  isReadOnlyShared?: boolean
   isShareActive: boolean
   shareStatus?: 'idle' | 'loading' | 'passcode_required' | 'active' | 'revoked' | 'error'
   shareVersion?: number
@@ -50,7 +51,8 @@ const sharedPillText = computed(() => {
   if (props.shareStatus === 'error') return 'Shared Report · Offline'
   const label = props.activeReport.clientName || 'Live Sync'
   const ver = props.shareVersion ? ` · v${props.shareVersion}` : ''
-  return `Shared Report: ${label}${ver}`
+  const prefix = props.isReadOnlyShared ? 'View-Only' : 'Shared Report'
+  return `${prefix}: ${label}${ver}`
 })
 
 const canPushOneDrive = computed(() => props.oneDriveConfig.enabled || props.serverWebhookConfigured)
@@ -320,7 +322,7 @@ const emit = defineEmits<{
         </Menu>
 
         <button
-          v-if="!isMainPageLocked && (!isSharedMode || shareStatus === 'active')"
+          v-if="!isMainPageLocked && !isReadOnlyShared && (!isSharedMode || shareStatus === 'active')"
           type="button"
           :disabled="isGloballyLocked || isEditingRecord"
           class="inline-flex h-9 items-center justify-center gap-1.5 rounded-md bg-indigo-600 px-3.5 text-sm font-medium text-white transition hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-600 focus:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50"

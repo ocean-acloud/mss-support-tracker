@@ -23,6 +23,8 @@ export interface SharedSupportRecord {
   engineer: string
   minutes: number
   remainderSeconds?: number
+  previousMinutes?: number
+  previousRemainderSeconds?: number
   ticketNo: string
   ticketUrl?: string
   ticketCreatedAt?: string
@@ -45,6 +47,8 @@ export interface ShareRecord {
   reportId: string
   token: string
   revoked: boolean
+  viewToken?: string
+  viewRevoked?: boolean
   version: number
   report: SharedReportPayload
   updatedAt: string
@@ -259,6 +263,10 @@ export function generateShareToken(): string {
   return `tk_${randomBytes(18).toString('base64url')}`
 }
 
+export function generateViewShareToken(): string {
+  return `tkv_${randomBytes(18).toString('base64url')}`
+}
+
 export function generateSessionSecret(): string {
   return randomBytes(24).toString('base64url')
 }
@@ -284,9 +292,10 @@ export function verifyPasscode(passcode: string, storedHash: string): boolean {
   }
 }
 
-export function signShareAuthCookie(record: ShareRecord): string {
-  const secret = record.sessionSecret || record.token
-  return createHmac('sha256', secret).update(record.token).digest('base64url')
+export function signShareAuthCookie(record: ShareRecord, activeToken?: string): string {
+  const secret = record.sessionSecret || record.token || record.viewToken || ''
+  const targetToken = activeToken || record.token
+  return createHmac('sha256', secret).update(targetToken).digest('base64url')
 }
 
 export function parseCookies(req: IncomingMessage): Record<string, string> {
@@ -324,15 +333,20 @@ function parseAuthCookieEntries(raw: string | undefined): Array<{ token: string;
   return entries
 }
 
-export function verifyShareAuthCookie(req: IncomingMessage, record: ShareRecord): boolean {
+export function verifyShareAuthCookie(
+  req: IncomingMessage,
+  record: ShareRecord,
+  activeToken?: string,
+): boolean {
   if (!record.passcodeHash) return true
   const cookies = parseCookies(req)
   const provided = cookies[SHARE_AUTH_COOKIE]
   if (!provided) return false
 
+  const targetToken = activeToken || record.token
   let candidateSig = ''
   if (provided.includes('.')) {
-    const entry = parseAuthCookieEntries(provided).find((e) => e.token === record.token)
+    const entry = parseAuthCookieEntries(provided).find((e) => e.token === targetToken)
     if (!entry) return false
     candidateSig = entry.sig
   } else {
@@ -340,7 +354,7 @@ export function verifyShareAuthCookie(req: IncomingMessage, record: ShareRecord)
     candidateSig = provided
   }
 
-  const expected = signShareAuthCookie(record)
+  const expected = signShareAuthCookie(record, targetToken)
   const a = Buffer.from(candidateSig, 'utf8')
   const b = Buffer.from(expected, 'utf8')
   if (a.length !== b.length) return false
@@ -450,12 +464,19 @@ export function isCreatorOfRecord(
   return false
 }
 
-export function setShareAuthCookie(req: IncomingMessage, res: ServerResponse, record: ShareRecord): void {
+export function setShareAuthCookie(
+  req: IncomingMessage,
+  res: ServerResponse,
+  record: ShareRecord,
+  activeToken?: string,
+): void {
+  const targetToken = activeToken || record.token
+  if (!targetToken) return
   const cookies = parseCookies(req)
   const existing = parseAuthCookieEntries(cookies[SHARE_AUTH_COOKIE]).filter(
-    (entry) => entry.token !== record.token,
+    (entry) => entry.token !== targetToken,
   )
-  existing.push({ token: record.token, sig: signShareAuthCookie(record) })
+  existing.push({ token: targetToken, sig: signShareAuthCookie(record, targetToken) })
   const trimmed = existing.slice(-15)
   const cookieVal = trimmed.map((e) => `${e.token}.${e.sig}`).join('~')
   const parts = [
@@ -586,29 +607,51 @@ export async function getShareRecordByReportId(reportId: string): Promise<ShareR
   return rec ? sanitizeShareRecordUrls(rec) : null
 }
 
-export async function getShareRecordByToken(token: string): Promise<ShareRecord | null> {
+export async function resolveShareToken(
+  token: string,
+): Promise<{ record: ShareRecord; accessMode: 'edit' | 'view' } | null> {
   if (!token) return null
+  let reportId: unknown = null
+  let record: ShareRecord | null = null
   if (getUpstashConfig()) {
-    const reportId = await upstashCommand(['GET', `mss:token:${token}`])
+    reportId = await upstashCommand(['GET', `mss:token:${token}`])
     if (typeof reportId !== 'string' || !reportId) return null
-    const record = await getShareRecordByReportId(reportId)
-    if (!record || record.revoked || record.token !== token) return null
-    return record
+    record = await getShareRecordByReportId(reportId)
+  } else {
+    const local = await readLocalStore()
+    reportId = local.tokens[token]
+    if (typeof reportId !== 'string' || !reportId) return null
+    const raw = local.reports[reportId]
+    record = raw ? sanitizeShareRecordUrls(raw) : null
   }
-  const local = await readLocalStore()
-  const reportId = local.tokens[token]
-  if (!reportId) return null
-  const record = local.reports[reportId]
-  if (!record || record.revoked || record.token !== token) return null
-  return sanitizeShareRecordUrls(record)
+  if (!record) return null
+  if (!record.revoked && record.token && record.token === token) {
+    return { record, accessMode: 'edit' }
+  }
+  if (!record.viewRevoked && record.viewToken && record.viewToken === token) {
+    return { record, accessMode: 'view' }
+  }
+  return null
 }
 
-export async function saveShareRecord(record: ShareRecord, previousToken?: string): Promise<void> {
+export async function getShareRecordByToken(token: string): Promise<ShareRecord | null> {
+  const resolved = await resolveShareToken(token)
+  return resolved ? resolved.record : null
+}
+
+export async function saveShareRecord(
+  record: ShareRecord,
+  previousToken?: string,
+  previousViewToken?: string,
+): Promise<void> {
   const sanitized = sanitizeShareRecordUrls(record)
   if (getUpstashConfig()) {
     const cmds: Array<Array<string | number>> = []
     if (previousToken && previousToken !== sanitized.token) {
       cmds.push(['DEL', `mss:token:${previousToken}`])
+    }
+    if (previousViewToken && previousViewToken !== sanitized.viewToken) {
+      cmds.push(['DEL', `mss:token:${previousViewToken}`])
     }
     cmds.push(['SET', `mss:report:${sanitized.reportId}`, JSON.stringify(sanitized)])
     cmds.push(['SADD', 'mss:all_reports', sanitized.reportId])
@@ -616,6 +659,11 @@ export async function saveShareRecord(record: ShareRecord, previousToken?: strin
       cmds.push(['SET', `mss:token:${sanitized.token}`, sanitized.reportId])
     } else if (sanitized.token) {
       cmds.push(['DEL', `mss:token:${sanitized.token}`])
+    }
+    if (!sanitized.viewRevoked && sanitized.viewToken) {
+      cmds.push(['SET', `mss:token:${sanitized.viewToken}`, sanitized.reportId])
+    } else if (sanitized.viewToken) {
+      cmds.push(['DEL', `mss:token:${sanitized.viewToken}`])
     }
     await upstashPipeline(cmds)
     return
@@ -625,11 +673,19 @@ export async function saveShareRecord(record: ShareRecord, previousToken?: strin
   if (previousToken && previousToken !== sanitized.token) {
     delete local.tokens[previousToken]
   }
+  if (previousViewToken && previousViewToken !== sanitized.viewToken) {
+    delete local.tokens[previousViewToken]
+  }
   local.reports[sanitized.reportId] = sanitized
   if (!sanitized.revoked && sanitized.token) {
     local.tokens[sanitized.token] = sanitized.reportId
   } else if (sanitized.token) {
     delete local.tokens[sanitized.token]
+  }
+  if (!sanitized.viewRevoked && sanitized.viewToken) {
+    local.tokens[sanitized.viewToken] = sanitized.reportId
+  } else if (sanitized.viewToken) {
+    delete local.tokens[sanitized.viewToken]
   }
   await writeLocalStore(local)
 }
@@ -782,6 +838,9 @@ export async function deleteShareRecord(reportId: string): Promise<void> {
     if (existing.token) {
       cmds.push(['DEL', `mss:token:${existing.token}`])
     }
+    if (existing.viewToken) {
+      cmds.push(['DEL', `mss:token:${existing.viewToken}`])
+    }
     cmds.push(['DEL', `mss:report:${reportId}`])
     cmds.push(['SREM', 'mss:all_reports', reportId])
     if (existing.creatorHash) {
@@ -797,6 +856,9 @@ export async function deleteShareRecord(reportId: string): Promise<void> {
   const local = await readLocalStore()
   if (existing.token) {
     delete local.tokens[existing.token]
+  }
+  if (existing.viewToken) {
+    delete local.tokens[existing.viewToken]
   }
   delete local.reports[reportId]
   await writeLocalStore(local)
@@ -1382,6 +1444,14 @@ function normalizeServerRecord(raw: unknown): SharedSupportRecord | null {
       typeof r.remainderSeconds === 'number' && Number.isFinite(r.remainderSeconds)
         ? Math.max(0, Math.floor(r.remainderSeconds))
         : 0,
+    previousMinutes:
+      typeof r.previousMinutes === 'number' && Number.isFinite(r.previousMinutes)
+        ? Math.max(0, Math.round(r.previousMinutes))
+        : undefined,
+    previousRemainderSeconds:
+      typeof r.previousRemainderSeconds === 'number' && Number.isFinite(r.previousRemainderSeconds)
+        ? Math.max(0, Math.floor(r.previousRemainderSeconds))
+        : undefined,
     ticketNo: typeof r.ticketNo === 'string' ? r.ticketNo : '',
     ticketUrl: typeof r.ticketUrl === 'string' ? r.ticketUrl : undefined,
     ticketCreatedAt: typeof r.ticketCreatedAt === 'string' ? r.ticketCreatedAt : undefined,

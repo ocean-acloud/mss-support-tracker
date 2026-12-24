@@ -23,7 +23,7 @@ const ShareLinkDialog = defineAsyncComponent(() => import('./components/ShareLin
 import { useReportStore } from './stores/useReportStore'
 import type { JiraTicket, OneDriveConfig, SupportRecord, SupportRecordDraft } from './types/report'
 import { ALL_MONTHS, filterByMonth, listMonthKeys, recordMonthKey, sortNewestFirst } from './utils/month'
-import { formatMinutes } from './utils/time'
+import { formatElapsedSeconds, formatMinutes } from './utils/time'
 
 const store = useReportStore()
 
@@ -83,6 +83,45 @@ const isShareDialogOpen = ref(false)
 const passcodeAttempt = ref('')
 const ownerPassphraseAttempt = ref('')
 const recordToDelete = ref<SupportRecord | null>(null)
+const pendingTimerAction = ref<{ action: 'start' | 'stop'; record: SupportRecord } | null>(null)
+
+function requestStartTimer(recordId: string) {
+  const rec = store.records.value.find((r) => r.id === recordId)
+  if (!rec || !store.canToggleTimer(recordId) || rec.timerStartedAt !== null) return
+  pendingTimerAction.value = { action: 'start', record: rec }
+}
+
+function requestStopTimer(recordId: string) {
+  const rec = store.records.value.find((r) => r.id === recordId)
+  if (!rec || !store.canToggleTimer(recordId) || rec.timerStartedAt === null) return
+  pendingTimerAction.value = { action: 'stop', record: rec }
+}
+
+function confirmTimerAction() {
+  const pending = pendingTimerAction.value
+  pendingTimerAction.value = null
+  if (!pending) return
+  if (pending.action === 'start') {
+    store.startTimer(pending.record.id)
+  } else {
+    store.stopTimer(pending.record.id)
+  }
+}
+
+const timerConfirmTitle = computed(() =>
+  pendingTimerAction.value?.action === 'stop' ? 'Stop Timer?' : 'Start Timer?',
+)
+
+const timerConfirmMessage = computed(() => {
+  const pending = pendingTimerAction.value
+  if (!pending) return ''
+  const label = pending.record.ticketNo || pending.record.taskDescription || 'this record'
+  if (pending.action === 'stop' && pending.record.timerStartedAt !== null) {
+    const elapsed = formatElapsedSeconds(pending.record.timerStartedAt, store.nowMs.value)
+    return `Stop timer for ${label} (elapsed ${elapsed}) and add the elapsed time to this record?`
+  }
+  return `Start tracking time for ${label}?`
+})
 
 const isMainPageExtensionReady = computed(
   () =>
@@ -306,6 +345,7 @@ function handleOpenSharedSheet() {
       :is-editing-record="store.locks.editingRecordId !== null"
       :active-lock-label="store.activeLockLabel.value"
       :is-shared-mode="store.isSharedMode.value"
+      :is-read-only-shared="store.isReadOnlyShared.value"
       :is-share-active="Boolean(store.ownerShareStatus.value?.active)"
       :share-status="store.shareStatus.value"
       :share-version="store.shareVersion.value"
@@ -510,6 +550,7 @@ function handleOpenSharedSheet() {
         :record-count="displayedRecords.length"
         :unique-ticket-count="displayedUniqueTicketCount"
         :active-timer-record="store.activeTimerRecord.value"
+        :active-timer-records="store.activeTimerRecords.value"
         :now-ms="store.nowMs.value"
       />
 
@@ -587,11 +628,13 @@ function handleOpenSharedSheet() {
               :is-globally-locked="store.isGloballyLocked.value"
               :jira-site-url="store.isSharedMode.value ? undefined : store.jiraSession.value.siteUrl"
               :is-shared-mode="store.isSharedMode.value"
+              :is-read-only="store.isReadOnlyShared.value"
               :selected-month="selectedMonth"
               :total-record-count="store.records.value.length"
-              @start-timer="store.startTimer"
-              @stop-timer="store.stopTimer"
+              @start-timer="requestStartTimer"
+              @stop-timer="requestStopTimer"
               @reset-time="store.resetRecordTime"
+              @restore-previous-time="store.restorePreviousRecordTime"
               @update-time="({ id, minutes }) => store.updateRecordTime(id, minutes)"
               @update-application="({ id, itemApplication }) => store.updateRecordApplication(id, itemApplication)"
               @edit-record="openEditRecord"
@@ -681,6 +724,19 @@ function handleOpenSharedSheet() {
       @regenerate="(passcode?: string) => store.regenerateShareLink(passcode)"
       @set-passcode="(passcode: string) => store.setSharePasscode(passcode)"
       @revoke="store.revokeShareLink"
+      @generate-view="store.generateViewShareLink"
+      @regenerate-view="store.regenerateViewShareLink"
+      @revoke-view="store.revokeViewShareLink"
+    />
+
+    <ConfirmDialog
+      :open="pendingTimerAction !== null"
+      :title="timerConfirmTitle"
+      :message="timerConfirmMessage"
+      :confirm-label="pendingTimerAction?.action === 'stop' ? 'Stop Timer' : 'Start Timer'"
+      :destructive="false"
+      @confirm="confirmTimerAction"
+      @cancel="pendingTimerAction = null"
     />
 
     <ConfirmDialog

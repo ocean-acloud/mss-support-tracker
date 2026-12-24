@@ -25,9 +25,13 @@ const emit = defineEmits<{
   regenerate: [passcode?: string]
   setPasscode: [passcode: string]
   revoke: []
+  generateView: []
+  regenerateView: []
+  revokeView: []
 }>()
 
 const copied = ref(false)
+const copiedView = ref(false)
 const passcodeInput = ref('')
 
 watch(
@@ -35,6 +39,7 @@ watch(
   (isOpen) => {
     if (!isOpen) return
     copied.value = false
+    copiedView.value = false
     passcodeInput.value = ''
   },
   { immediate: true },
@@ -49,6 +54,29 @@ const shareUrl = computed(() => {
   url.hash = hashPart
   return url.toString()
 })
+
+const viewShareUrl = computed(() => {
+  if (!props.shareStatus?.viewActive || !props.shareStatus.viewToken) return ''
+  const hashPart = `#share=${encodeURIComponent(props.shareStatus.viewToken)}`
+  if (typeof window === 'undefined') return `/${hashPart}`
+  const url = new URL(window.location.href)
+  url.search = ''
+  url.hash = hashPart
+  return url.toString()
+})
+
+async function copyViewLink() {
+  if (!viewShareUrl.value) return
+  try {
+    await navigator.clipboard.writeText(viewShareUrl.value)
+    copiedView.value = true
+    window.setTimeout(() => {
+      copiedView.value = false
+    }, 2000)
+  } catch {
+    // Clipboard unavailable
+  }
+}
 
 async function copyLink() {
   if (!shareUrl.value) return
@@ -252,6 +280,93 @@ function handleClearPasscode() {
                   >
                     <Link2 class="h-4 w-4" aria-hidden="true" />
                     <span>Generate Share Link</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- View-Only Share Link (independent from Edit link) -->
+              <div class="mt-4 rounded-md border border-slate-200 bg-slate-50 p-4">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-slate-600">
+                    <Link2 class="h-4 w-4 text-slate-500" aria-hidden="true" />
+                    <span>
+                      {{ shareStatus?.viewActive ? 'View-Only Share Link' : 'View-Only Share Link (Not Created)' }}
+                    </span>
+                  </div>
+                  <span
+                    v-if="shareStatus?.viewActive"
+                    class="rounded bg-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-700"
+                  >
+                    Read-Only
+                  </span>
+                </div>
+                <p class="mt-1 text-xs text-slate-500">
+                  Separate link that lets recipients view live updates and analytics without editing. Does not affect your existing edit link.
+                </p>
+
+                <div v-if="shareStatus?.viewActive && viewShareUrl" class="mt-3 space-y-2.5">
+                  <div class="flex items-center gap-2">
+                    <input
+                      type="text"
+                      readonly
+                      :value="viewShareUrl"
+                      aria-label="View-only share link URL"
+                      class="block h-9 flex-1 rounded-md border border-slate-300 bg-white px-3 font-mono text-xs text-slate-700 focus:outline-none"
+                      @focus="($event.target as HTMLInputElement).select()"
+                    />
+                    <button
+                      type="button"
+                      class="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                      @click="copyViewLink"
+                    >
+                      <Check v-if="copiedView" class="h-4 w-4 text-emerald-600" aria-hidden="true" />
+                      <Copy v-else class="h-4 w-4 text-slate-500" aria-hidden="true" />
+                      <span>{{ copiedView ? 'Copied' : 'Copy' }}</span>
+                    </button>
+                  </div>
+
+                  <div class="flex flex-wrap items-center gap-2">
+                    <a
+                      :href="viewShareUrl"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      <ExternalLink class="h-4 w-4 text-slate-500" aria-hidden="true" />
+                      <span>Open View-Only</span>
+                    </a>
+
+                    <button
+                      type="button"
+                      :disabled="isBusy"
+                      class="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                      @click="emit('regenerateView')"
+                    >
+                      <RefreshCw :class="['h-4 w-4 text-slate-500', isBusy ? 'animate-spin' : '']" aria-hidden="true" />
+                      <span>Regenerate</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      :disabled="isBusy"
+                      class="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-rose-200 bg-white px-3.5 text-sm font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                      @click="emit('revokeView')"
+                    >
+                      <Trash2 class="h-4 w-4" aria-hidden="true" />
+                      <span>Revoke</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div v-else class="mt-3">
+                  <button
+                    type="button"
+                    :disabled="isBusy"
+                    class="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    @click="emit('generateView')"
+                  >
+                    <Link2 class="h-4 w-4 text-slate-500" aria-hidden="true" />
+                    <span>Generate View-Only Link</span>
                   </button>
                 </div>
               </div>

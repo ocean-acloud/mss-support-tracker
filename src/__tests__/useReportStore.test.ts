@@ -642,4 +642,49 @@ describe('useReportStore', () => {
     expect(store.isGloballyLocked.value).toBe(false)
     store.dispose()
   })
+
+  it('tracks all active timers simultaneously and restores previous record time after reset or edit', () => {
+    const store = createReportStore({ storage: createMemoryStorage() })
+    const r1 = store.addRecord({
+      serviceType: 'Incident',
+      category: 'M365',
+      subCategory: 'Exchange Online',
+      taskDescription: 'Timer one',
+      itemApplication: '',
+      engineer: 'Ocean',
+      minutes: 45,
+      ticketNo: 'MSS-201',
+    })!
+    const r2 = store.addRecord({
+      serviceType: 'Incident',
+      category: 'M365',
+      subCategory: 'Teams',
+      taskDescription: 'Timer two',
+      itemApplication: '',
+      engineer: 'Ocean',
+      minutes: 15,
+      ticketNo: 'MSS-202',
+    })!
+
+    expect(store.startTimer(r1.id, 1_700_000_000_000)).toBe(true)
+    expect(store.startTimer(r2.id, 1_700_000_005_000)).toBe(true)
+    expect(store.activeTimerRecords.value.map((r) => r.ticketNo)).toEqual(['MSS-201', 'MSS-202'])
+
+    // Reset r1 to 0:00 saves previous 45m; restore brings it back
+    expect(store.resetRecordTime(r1.id)).toBe(true)
+    expect(store.records.value.find((r) => r.id === r1.id)?.minutes).toBe(0)
+    expect(store.records.value.find((r) => r.id === r1.id)?.previousMinutes).toBe(45)
+
+    expect(store.restorePreviousRecordTime(r1.id)).toBe(true)
+    expect(store.records.value.find((r) => r.id === r1.id)?.minutes).toBe(45)
+
+    // Manual edit saves previous 45m as well
+    expect(store.updateRecordTime(r1.id, 90)).toBe(true)
+    expect(store.records.value.find((r) => r.id === r1.id)?.minutes).toBe(90)
+    expect(store.records.value.find((r) => r.id === r1.id)?.previousMinutes).toBe(45)
+
+    expect(store.restorePreviousRecordTime(r1.id)).toBe(true)
+    expect(store.records.value.find((r) => r.id === r1.id)?.minutes).toBe(45)
+    store.dispose()
+  })
 })

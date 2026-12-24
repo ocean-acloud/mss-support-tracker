@@ -32,6 +32,8 @@ export interface SupportRecord {
   engineer: string
   minutes: number
   remainderSeconds?: number
+  previousMinutes?: number
+  previousRemainderSeconds?: number
   ticketNo: string
   ticketUrl?: string
   /** Jira ticket creation time (ISO). Manual records fall back to createdAt. */

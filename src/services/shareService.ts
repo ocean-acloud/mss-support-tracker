@@ -4,6 +4,8 @@ export interface ShareManageStatus {
   exists?: boolean
   active: boolean
   token: string | null
+  viewActive?: boolean
+  viewToken?: string | null
   version: number
   updatedAt: string | null
   hasPasscode?: boolean
@@ -26,6 +28,7 @@ export interface SharedReportSnapshot {
   webhookConfigured: boolean
   defaultSheetViewUrl?: string
   hasPasscode?: boolean
+  accessMode?: 'edit' | 'view'
   merged?: boolean
   syncedToFlow?: boolean
   flowError?: boolean
@@ -439,6 +442,86 @@ export async function revokeShareLink(
   }
   if (!res.ok) {
     const info = await parseErrorBody(res, `Failed to revoke share link (HTTP ${res.status}).`)
+    throw new Error(info.error)
+  }
+  return (await res.json()) as ShareManageStatus
+}
+
+export async function createViewShareLink(
+  report: ReportDocument,
+  creatorKey?: string,
+  fetchFn: typeof fetch = globalThis.fetch,
+  jiraIdentity?: string,
+): Promise<ShareManageStatus> {
+  const res = await fetchFn('/api/share/manage', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: ownerHeaders(creatorKey),
+    body: JSON.stringify({
+      action: 'createView',
+      reportId: report.id,
+      report,
+      jiraIdentity,
+      clientOrigin: getClientOrigin(),
+    }),
+  })
+  if (res.status === 401) {
+    const info = await parseErrorBody(res, 'Owner authentication required.')
+    throw new ShareOwnerAuthError(info.error, Boolean(info.webhookConfigured))
+  }
+  if (!res.ok) {
+    const info = await parseErrorBody(res, `Failed to create view-only link (HTTP ${res.status}).`)
+    throw new Error(info.error)
+  }
+  return (await res.json()) as ShareManageStatus
+}
+
+export async function regenerateViewShareLink(
+  report: ReportDocument,
+  creatorKey?: string,
+  fetchFn: typeof fetch = globalThis.fetch,
+  jiraIdentity?: string,
+): Promise<ShareManageStatus> {
+  const res = await fetchFn('/api/share/manage', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: ownerHeaders(creatorKey),
+    body: JSON.stringify({
+      action: 'regenerateView',
+      reportId: report.id,
+      report,
+      jiraIdentity,
+      clientOrigin: getClientOrigin(),
+    }),
+  })
+  if (res.status === 401) {
+    const info = await parseErrorBody(res, 'Owner authentication required.')
+    throw new ShareOwnerAuthError(info.error, Boolean(info.webhookConfigured))
+  }
+  if (!res.ok) {
+    const info = await parseErrorBody(res, `Failed to regenerate view-only link (HTTP ${res.status}).`)
+    throw new Error(info.error)
+  }
+  return (await res.json()) as ShareManageStatus
+}
+
+export async function revokeViewShareLink(
+  reportId: string,
+  ownerKey?: string,
+  fetchFn: typeof fetch = globalThis.fetch,
+): Promise<ShareManageStatus> {
+  const res = await fetchFn('/api/share/manage', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: ownerHeaders(ownerKey),
+    body: JSON.stringify({ action: 'revokeView', reportId }),
+  })
+  if (res.status === 401) {
+    const info = await parseErrorBody(res, 'Owner authentication required.')
+    throw new ShareOwnerAuthError(info.error, Boolean(info.webhookConfigured))
+  }
+  if (!res.ok) {
+    const info = await parseErrorBody(res, `Failed to revoke view-only link (HTTP ${res.status}).`)
     throw new Error(info.error)
   }
   return (await res.json()) as ShareManageStatus

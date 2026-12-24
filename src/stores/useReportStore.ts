@@ -11,6 +11,7 @@ import {
   SharePasscodeRequiredError,
   ShareRevokedError,
   createShareLink as apiCreateShareLink,
+  createViewShareLink as apiCreateViewShareLink,
   deleteOwnerServerReport as apiDeleteOwnerServerReport,
   ensureOwnerServerSheet as apiEnsureOwnerServerSheet,
   ensureSharedServerSheet as apiEnsureSharedServerSheet,
@@ -22,7 +23,9 @@ import {
   pushServerOneDriveReport as apiPushServerOneDriveReport,
   pushSharedReport as apiPushSharedReport,
   regenerateShareLink as apiRegenerateShareLink,
+  regenerateViewShareLink as apiRegenerateViewShareLink,
   revokeShareLink as apiRevokeShareLink,
+  revokeViewShareLink as apiRevokeViewShareLink,
   saveOwnerServerReport as apiSaveOwnerServerReport,
   setDefaultServerSheetViewUrl as apiSetDefaultServerSheetViewUrl,
   setLocalServerWebhook as apiSetLocalServerWebhook,
@@ -60,9 +63,12 @@ export interface ShareClient {
   ensureSharedServerSheet?: typeof apiEnsureSharedServerSheet
   deleteOwnerServerReport?: typeof apiDeleteOwnerServerReport
   createShareLink: typeof apiCreateShareLink
+  createViewShareLink?: typeof apiCreateViewShareLink
   regenerateShareLink: typeof apiRegenerateShareLink
+  regenerateViewShareLink?: typeof apiRegenerateViewShareLink
   updateSharePasscode: typeof apiUpdateSharePasscode
   revokeShareLink: typeof apiRevokeShareLink
+  revokeViewShareLink?: typeof apiRevokeViewShareLink
   setDefaultServerSheetViewUrl?: typeof apiSetDefaultServerSheetViewUrl
   setLocalServerWebhook: typeof apiSetLocalServerWebhook
   fetchSharedReport: typeof apiFetchSharedReport
@@ -133,9 +139,18 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       options.shareClient?.deleteOwnerServerReport ??
       (options.shareClient ? undefined : apiDeleteOwnerServerReport),
     createShareLink: options.shareClient?.createShareLink ?? apiCreateShareLink,
+    createViewShareLink:
+      options.shareClient?.createViewShareLink ??
+      (options.shareClient ? undefined : apiCreateViewShareLink),
     regenerateShareLink: options.shareClient?.regenerateShareLink ?? apiRegenerateShareLink,
+    regenerateViewShareLink:
+      options.shareClient?.regenerateViewShareLink ??
+      (options.shareClient ? undefined : apiRegenerateViewShareLink),
     updateSharePasscode: options.shareClient?.updateSharePasscode ?? apiUpdateSharePasscode,
     revokeShareLink: options.shareClient?.revokeShareLink ?? apiRevokeShareLink,
+    revokeViewShareLink:
+      options.shareClient?.revokeViewShareLink ??
+      (options.shareClient ? undefined : apiRevokeViewShareLink),
     setDefaultServerSheetViewUrl:
       options.shareClient?.setDefaultServerSheetViewUrl ??
       (options.shareClient ? undefined : apiSetDefaultServerSheetViewUrl),
@@ -172,7 +187,11 @@ export function createReportStore(options: ReportStoreOptions = {}) {
   const oneDriveConfig = ref<OneDriveConfig>(initial.oneDriveConfig)
 
   const shareToken = ref<string>(initialShareToken)
+  const shareAccessMode = ref<'edit' | 'view'>('edit')
   const isSharedMode = computed<boolean>(() => Boolean(shareToken.value))
+  const isReadOnlyShared = computed<boolean>(
+    () => isSharedMode.value && shareAccessMode.value === 'view',
+  )
   const sharedReport = ref<ReportDocument | null>(null)
   const shareVersion = ref<number>(0)
   const shareStatus = ref<'idle' | 'loading' | 'passcode_required' | 'active' | 'revoked' | 'error'>(
@@ -1012,8 +1031,12 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     return Array.from(byLower.values()).sort((a, b) => a.localeCompare(b))
   })
 
+  const activeTimerRecords = computed<SupportRecord[]>(() => {
+    return records.value.filter((r) => r.timerStartedAt !== null)
+  })
+
   const activeTimerRecord = computed<SupportRecord | null>(() => {
-    return records.value.find((r) => r.timerStartedAt !== null) ?? null
+    return activeTimerRecords.value[0] ?? null
   })
 
   const isGloballyLocked = computed<boolean>(() => {
@@ -1043,6 +1066,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
   }
 
   function canEditRecord(recordId: string): boolean {
+    if (isReadOnlyShared.value) return false
     const rec = findRecord(recordId)
     if (!rec) return false
     if (isGloballyLocked.value) return false
@@ -1052,6 +1076,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
   }
 
   function canDeleteRecord(recordId: string): boolean {
+    if (isReadOnlyShared.value) return false
     const rec = findRecord(recordId)
     if (!rec) return false
     if (isGloballyLocked.value) return false
@@ -1061,6 +1086,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
   }
 
   function canToggleTimer(recordId: string): boolean {
+    if (isReadOnlyShared.value) return false
     const rec = findRecord(recordId)
     if (!rec) return false
     if (isGloballyLocked.value) return false
@@ -1095,7 +1121,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
   }
 
   function addRecord(draft: SupportRecordDraft): SupportRecord | null {
-    if (isGloballyLocked.value) {
+    if (isReadOnlyShared.value || isGloballyLocked.value) {
       pushToast('warning', 'Action locked', 'Wait for the current export or sync to finish.')
       return null
     }
@@ -1149,7 +1175,12 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     rec.taskDescription = draft.taskDescription.trim()
     rec.itemApplication = draft.itemApplication.trim()
     rec.engineer = draft.engineer.trim()
-    rec.minutes = Math.max(0, Math.round(draft.minutes))
+    const nextMinutes = Math.max(0, Math.round(draft.minutes))
+    if (nextMinutes !== rec.minutes || (rec.remainderSeconds ?? 0) !== 0) {
+      rec.previousMinutes = rec.minutes
+      rec.previousRemainderSeconds = rec.remainderSeconds ?? 0
+    }
+    rec.minutes = nextMinutes
     rec.remainderSeconds = 0
     const normalizedTicketNo = draft.ticketNo.trim().toUpperCase()
     const ticketChanged = rec.ticketNo !== normalizedTicketNo
@@ -1208,6 +1239,10 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       rec.timerStartedAt,
       atMs,
     )
+    if (accumulated.minutes !== rec.minutes || accumulated.remainderSeconds !== (rec.remainderSeconds ?? 0)) {
+      rec.previousMinutes = rec.minutes
+      rec.previousRemainderSeconds = rec.remainderSeconds ?? 0
+    }
     rec.minutes = accumulated.minutes
     rec.remainderSeconds = accumulated.remainderSeconds
     rec.timerStartedAt = null
@@ -1226,10 +1261,14 @@ export function createReportStore(options: ReportStoreOptions = {}) {
 
   function resetRecordTime(recordId: string): boolean {
     const rec = findRecord(recordId)
-    if (!rec) return false
+    if (!rec || isReadOnlyShared.value) return false
     if (isGloballyLocked.value || locks.editingRecordId !== null) {
       pushToast('warning', 'Action locked', 'Finish editing or active export before resetting time.')
       return false
+    }
+    if (rec.minutes > 0 || (rec.remainderSeconds ?? 0) > 0) {
+      rec.previousMinutes = rec.minutes
+      rec.previousRemainderSeconds = rec.remainderSeconds ?? 0
     }
     rec.minutes = 0
     rec.remainderSeconds = 0
@@ -1243,6 +1282,30 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     return true
   }
 
+  function restorePreviousRecordTime(recordId: string): boolean {
+    const rec = findRecord(recordId)
+    if (!rec || isReadOnlyShared.value) return false
+    if (isGloballyLocked.value || locks.editingRecordId !== null) {
+      pushToast('warning', 'Action locked', 'Finish editing or active export before restoring time.')
+      return false
+    }
+    if (typeof rec.previousMinutes !== 'number') return false
+    const prevMin = rec.minutes
+    const prevRem = rec.remainderSeconds ?? 0
+    rec.minutes = Math.max(0, Math.round(rec.previousMinutes))
+    rec.remainderSeconds = Math.max(0, Math.floor(rec.previousRemainderSeconds ?? 0))
+    rec.previousMinutes = prevMin
+    rec.previousRemainderSeconds = prevRem
+    rec.timerStartedAt = null
+    const nowIso = new Date().toISOString()
+    rec.updatedAt = nowIso
+    activeReport.value.updatedAt = nowIso
+    persist(true)
+    ensureTickerRunning()
+    pushToast('info', 'Time restored', `${formatMinutes(rec.minutes)}`, 2200)
+    return true
+  }
+
   function updateRecordTime(recordId: string, minutes: number): boolean {
     const rec = findRecord(recordId)
     if (!rec) return false
@@ -1250,7 +1313,12 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       pushToast('warning', 'Record locked', 'Stop running timer or finish active operation before editing time.')
       return false
     }
-    rec.minutes = Math.max(0, Math.round(minutes))
+    const nextMinutes = Math.max(0, Math.round(minutes))
+    if (nextMinutes !== rec.minutes || (rec.remainderSeconds ?? 0) !== 0) {
+      rec.previousMinutes = rec.minutes
+      rec.previousRemainderSeconds = rec.remainderSeconds ?? 0
+    }
+    rec.minutes = nextMinutes
     rec.remainderSeconds = 0
     const nowIso = new Date().toISOString()
     rec.updatedAt = nowIso
@@ -1942,6 +2010,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     webhookConfigured: boolean
     defaultSheetViewUrl?: string
     hasPasscode?: boolean
+    accessMode?: 'edit' | 'view'
   }) {
     baseSharedRecords.value = cloneRecordsSnapshot(snapshot.report.records ?? [])
     pendingDeletedRecordIds.clear()
@@ -1953,6 +2022,9 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     }
 
     if (isSharedMode.value) {
+      if (snapshot.accessMode === 'view' || snapshot.accessMode === 'edit') {
+        shareAccessMode.value = snapshot.accessMode
+      }
       sharedReport.value = snapshot.report
       shareVersion.value = snapshot.version
       shareStatus.value = 'active'
@@ -2013,7 +2085,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       : ownerShareStatus.value?.active && ownerShareStatus.value.token
         ? ownerShareStatus.value.token
         : ''
-    if (!targetToken) return false
+    if (!targetToken || isReadOnlyShared.value) return false
 
     const prevStatus = shareStatus.value
     const currentVersion = isSharedMode.value
@@ -2216,7 +2288,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     hasRetriedAuth = false,
     skipOneDriveFlow = false,
   ): Promise<boolean> {
-    if (!targetToken) return false
+    if (!targetToken || isReadOnlyShared.value) return false
     if (isSyncingSharedInFlight.value || locks.isSyncingShare) {
       pendingSharedSync = true
       pendingSharedSkipFlow = pendingSharedSkipFlow && skipOneDriveFlow
@@ -2625,7 +2697,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       const status = await shareApi.revokeShareLink(activeReport.value.id, ownerKey.value)
       setReportStatus(activeReport.value.id, status)
       notifySharePeers()
-      pushToast('info', 'Share link revoked', 'Shared access has been disabled.')
+      pushToast('info', 'Share link revoked', 'Shared edit access has been disabled.')
       return true
     } catch (err) {
       if (err instanceof ShareOwnerAuthError) {
@@ -2633,6 +2705,81 @@ export function createReportStore(options: ReportStoreOptions = {}) {
         shareWebhookConfigured.value = err.webhookConfigured
       }
       const msg = err instanceof Error ? err.message : 'Unable to revoke share link.'
+      pushToast('error', 'Revoke failed', msg)
+      return false
+    } finally {
+      locks.isSyncingShare = false
+    }
+  }
+
+  async function generateViewShareLink(): Promise<ShareManageStatus | null> {
+    if (isSharedMode.value || isGloballyLocked.value || !shareApi.createViewShareLink) return null
+    locks.isSyncingShare = true
+    try {
+      const status = await shareApi.createViewShareLink(
+        activeReport.value,
+        ownerKey.value,
+        undefined,
+        currentJiraIdentity(),
+      )
+      setReportStatus(activeReport.value.id, status)
+      shareWebhookConfigured.value = status.webhookConfigured
+      pushToast('success', 'View-only link ready', 'Anyone with this link can view updates without editing.')
+      return status
+    } catch (err) {
+      if (err instanceof ShareOwnerAuthError) {
+        ownerAuthRequired.value = true
+        shareWebhookConfigured.value = err.webhookConfigured
+      }
+      const msg = err instanceof Error ? err.message : 'Unable to generate view-only link.'
+      pushToast('error', 'View-only share failed', msg)
+      return null
+    } finally {
+      locks.isSyncingShare = false
+    }
+  }
+
+  async function regenerateViewShareLink(): Promise<ShareManageStatus | null> {
+    if (isSharedMode.value || isGloballyLocked.value || !shareApi.regenerateViewShareLink) return null
+    locks.isSyncingShare = true
+    try {
+      const status = await shareApi.regenerateViewShareLink(
+        activeReport.value,
+        ownerKey.value,
+        undefined,
+        currentJiraIdentity(),
+      )
+      setReportStatus(activeReport.value.id, status)
+      shareWebhookConfigured.value = status.webhookConfigured
+      pushToast('success', 'View-only link regenerated', 'Previous view-only link was invalidated. Edit links remain unchanged.')
+      return status
+    } catch (err) {
+      if (err instanceof ShareOwnerAuthError) {
+        ownerAuthRequired.value = true
+        shareWebhookConfigured.value = err.webhookConfigured
+      }
+      const msg = err instanceof Error ? err.message : 'Unable to regenerate view-only link.'
+      pushToast('error', 'Regenerate failed', msg)
+      return null
+    } finally {
+      locks.isSyncingShare = false
+    }
+  }
+
+  async function revokeViewShareLink(): Promise<boolean> {
+    if (isSharedMode.value || isGloballyLocked.value || !shareApi.revokeViewShareLink) return false
+    locks.isSyncingShare = true
+    try {
+      const status = await shareApi.revokeViewShareLink(activeReport.value.id, ownerKey.value)
+      setReportStatus(activeReport.value.id, status)
+      pushToast('info', 'View-only link revoked', 'Edit share links remain unchanged.')
+      return true
+    } catch (err) {
+      if (err instanceof ShareOwnerAuthError) {
+        ownerAuthRequired.value = true
+        shareWebhookConfigured.value = err.webhookConfigured
+      }
+      const msg = err instanceof Error ? err.message : 'Unable to revoke view-only link.'
       pushToast('error', 'Revoke failed', msg)
       return false
     } finally {
@@ -2773,12 +2920,15 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     availableCategories,
     availableSubCategories,
     activeTimerRecord,
+    activeTimerRecords,
     oneDriveConfig,
     locks,
     isGloballyLocked,
     activeLockLabel,
     shareToken,
+    shareAccessMode,
     isSharedMode,
+    isReadOnlyShared,
     isAutoSyncingOneDrive,
     shareVersion,
     shareStatus,
@@ -2811,6 +2961,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     startTimer,
     stopTimer,
     resetRecordTime,
+    restorePreviousRecordTime,
     updateRecordTime,
     updateRecordApplication,
     createReport,
@@ -2843,6 +2994,9 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     regenerateShareLink,
     setSharePasscode,
     revokeShareLink,
+    generateViewShareLink,
+    regenerateViewShareLink,
+    revokeViewShareLink,
     saveHiddenWebhookUrl,
     exitSharedMode,
     pushToast,

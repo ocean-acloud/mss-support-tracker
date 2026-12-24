@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ExternalLink, Pencil, Play, Plus, RotateCcw, Square, Ticket, Trash2 } from 'lucide-vue-next'
+import { Menu, MenuButton, MenuItem, MenuItems } from '@headlessui/vue'
+import { ExternalLink, Pencil, Play, Plus, RotateCcw, Square, Ticket, Trash2, Undo2 } from 'lucide-vue-next'
 import { nextTick, ref } from 'vue'
 import { REPORT_COLUMNS, type SupportRecord } from '../types/report'
 import { dateOnlyOf, formatMonthLabel, recordCreatedIso } from '../utils/month'
@@ -17,6 +18,7 @@ const props = defineProps<{
   isGloballyLocked: boolean
   jiraSiteUrl?: string
   isSharedMode?: boolean
+  isReadOnly?: boolean
   selectedMonth?: string
   totalRecordCount?: number
 }>()
@@ -25,6 +27,7 @@ const emit = defineEmits<{
   startTimer: [id: string]
   stopTimer: [id: string]
   resetTime: [id: string]
+  restorePreviousTime: [id: string]
   updateTime: [payload: { id: string; minutes: number }]
   updateApplication: [payload: { id: string; itemApplication: string }]
   editRecord: [record: SupportRecord]
@@ -71,8 +74,20 @@ function handleApplicationCommit(record: SupportRecord, event: Event) {
 }
 
 function canResetRecord(record: SupportRecord): boolean {
-  if (props.isGloballyLocked || props.editingRecordId !== null) return false
+  if (props.isGloballyLocked || props.editingRecordId !== null || props.isReadOnly) return false
   return record.minutes > 0 || (record.remainderSeconds ?? 0) > 0 || record.timerStartedAt !== null
+}
+
+function canRestorePrevious(record: SupportRecord): boolean {
+  if (props.isGloballyLocked || props.editingRecordId !== null || props.isReadOnly) return false
+  return typeof record.previousMinutes === 'number'
+}
+
+function formatPreviousTime(record: SupportRecord): string {
+  if (typeof record.previousMinutes !== 'number') return '0:00'
+  const base = formatMinutes(record.previousMinutes)
+  const rem = record.previousRemainderSeconds ?? 0
+  return rem > 0 ? `${base} +${rem}s` : base
 }
 
 function resolveTicketLink(record: SupportRecord): string {
@@ -112,12 +127,14 @@ function resolveTicketLink(record: SupportRecord): string {
         <p class="text-sm font-medium text-slate-900">No support records in this report yet</p>
         <p class="mt-1 text-sm text-slate-500">
           {{
-            isSharedMode
-              ? 'Add a support entry to this shared report. Changes sync automatically.'
-              : 'Add a manual support entry or import tickets from your active Jira session.'
+            isReadOnly
+              ? 'This is a view-only shared report. New entries will appear automatically.'
+              : isSharedMode
+                ? 'Add a support entry to this shared report. Changes sync automatically.'
+                : 'Add a manual support entry or import tickets from your active Jira session.'
           }}
         </p>
-        <div class="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+        <div v-if="!isReadOnly" class="mt-5 flex flex-wrap items-center justify-center gap-2.5">
           <button
             type="button"
             class="inline-flex h-9 items-center justify-center gap-1.5 rounded-md bg-indigo-600 px-3.5 text-sm font-medium text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-600 focus:ring-offset-1"
@@ -156,16 +173,11 @@ function resolveTicketLink(record: SupportRecord): string {
               {{ col }}
             </th>
             <th
-              scope="col"
-              class="whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600"
-            >
-              Timer
-            </th>
-            <th
+              v-if="!isReadOnly"
               scope="col"
               class="sticky right-0 z-10 whitespace-nowrap border-l border-slate-200 bg-slate-50 px-3.5 py-2.5 text-right text-xs font-semibold uppercase tracking-wide text-slate-600"
             >
-              Actions
+              Timer &amp; Actions
             </th>
           </tr>
         </thead>
@@ -226,9 +238,13 @@ function resolveTicketLink(record: SupportRecord): string {
               {{ record.taskDescription }}
             </td>
 
-            <!-- 5. Item / Application (Type & Save directly) -->
+            <!-- 5. Item / Application (Type & Save directly in edit mode) -->
             <td class="whitespace-nowrap px-3.5 py-2.5">
+              <span v-if="isReadOnly" class="text-sm text-slate-800">
+                {{ record.itemApplication || '—' }}
+              </span>
               <input
+                v-else
                 type="text"
                 :value="record.itemApplication"
                 :size="Math.max(18, (record.itemApplication || '').length + 2)"
@@ -246,10 +262,22 @@ function resolveTicketLink(record: SupportRecord): string {
               {{ record.engineer || '—' }}
             </td>
 
-            <!-- 6. Time Spent (h:mm) - Inline Editable -->
+            <!-- 6. Time Spent (h:mm) - Inline Editable in edit mode -->
             <td class="whitespace-nowrap px-3.5 py-3 text-right">
+              <span
+                v-if="isReadOnly"
+                class="inline-flex items-baseline gap-1 font-semibold text-slate-900 tabular-nums"
+              >
+                <span>{{ formatMinutes(record.minutes) }}</span>
+                <span
+                  v-if="(record.remainderSeconds ?? 0) > 0"
+                  class="text-[11px] font-normal text-slate-500"
+                >
+                  +{{ record.remainderSeconds }}s
+                </span>
+              </span>
               <input
-                v-if="inlineEditingId === record.id"
+                v-else-if="inlineEditingId === record.id"
                 ref="inlineInputRef"
                 v-model="inlineTimeValue"
                 type="text"
@@ -299,37 +327,11 @@ function resolveTicketLink(record: SupportRecord): string {
               {{ dateOnlyOf(recordCreatedIso(record)) || '—' }}
             </td>
 
-            <!-- Timer Control -->
-            <td class="whitespace-nowrap px-3.5 py-3">
-              <button
-                v-if="record.timerStartedAt === null"
-                type="button"
-                :disabled="!canToggleTimer(record.id)"
-                :title="canToggleTimer(record.id) ? 'Start timer' : 'Controls locked while editing or exporting'"
-                class="inline-flex h-8 min-w-[92px] items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-600 disabled:cursor-not-allowed disabled:opacity-45"
-                @click="emit('startTimer', record.id)"
-              >
-                <Play class="h-3 w-3" aria-hidden="true" />
-                <span>Start</span>
-              </button>
-
-              <button
-                v-else
-                type="button"
-                :disabled="!canToggleTimer(record.id)"
-                :title="canToggleTimer(record.id) ? 'Stop timer and log elapsed time' : 'Controls locked'"
-                class="inline-flex h-8 min-w-[92px] items-center justify-center gap-1.5 rounded-md border border-indigo-600 bg-indigo-600 px-2.5 text-xs font-medium text-white transition hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-600 disabled:cursor-not-allowed disabled:opacity-45"
-                @click="emit('stopTimer', record.id)"
-              >
-                <Square class="h-3 w-3 fill-current" aria-hidden="true" />
-                <span class="tabular-nums">{{ formatElapsedSeconds(record.timerStartedAt, nowMs) }}</span>
-              </button>
-            </td>
-
-            <!-- Sticky Row Actions (Always Visible) -->
+            <!-- Sticky Timer & Row Actions (Always Visible on All Screen Sizes) -->
             <td
+              v-if="!isReadOnly"
               :class="[
-                'sticky right-0 z-10 whitespace-nowrap border-l border-slate-200 px-3.5 py-3 text-right',
+                'sticky right-0 z-10 whitespace-nowrap border-l border-slate-200 px-3 py-2.5 text-right',
                 editingRecordId === record.id
                   ? 'bg-indigo-50'
                   : record.timerStartedAt !== null
@@ -337,17 +339,95 @@ function resolveTicketLink(record: SupportRecord): string {
                     : 'bg-white group-hover:bg-slate-50',
               ]"
             >
-              <div class="inline-flex items-center justify-end gap-1">
+              <div class="inline-flex items-center justify-end gap-1.5">
                 <button
+                  v-if="record.timerStartedAt === null"
                   type="button"
-                  :disabled="!canResetRecord(record)"
-                  :title="canResetRecord(record) ? 'Reset time to 0:00' : 'Nothing to reset or locked'"
-                  class="inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-600 disabled:cursor-not-allowed disabled:opacity-35"
-                  aria-label="Reset record time"
-                  @click="emit('resetTime', record.id)"
+                  :disabled="!canToggleTimer(record.id)"
+                  :title="canToggleTimer(record.id) ? 'Start timer' : 'Controls locked while editing or exporting'"
+                  class="inline-flex h-8 min-w-[82px] items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-600 disabled:cursor-not-allowed disabled:opacity-45"
+                  @click="emit('startTimer', record.id)"
                 >
-                  <RotateCcw class="h-4 w-4" aria-hidden="true" />
+                  <Play class="h-3 w-3" aria-hidden="true" />
+                  <span>Start</span>
                 </button>
+
+                <button
+                  v-else
+                  type="button"
+                  :disabled="!canToggleTimer(record.id)"
+                  :title="canToggleTimer(record.id) ? 'Stop timer and log elapsed time' : 'Controls locked'"
+                  class="inline-flex h-8 min-w-[82px] items-center justify-center gap-1.5 rounded-md border border-indigo-600 bg-indigo-600 px-2.5 text-xs font-medium text-white transition hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-600 disabled:cursor-not-allowed disabled:opacity-45"
+                  @click="emit('stopTimer', record.id)"
+                >
+                  <Square class="h-3 w-3 fill-current" aria-hidden="true" />
+                  <span class="tabular-nums">{{ formatElapsedSeconds(record.timerStartedAt, nowMs) }}</span>
+                </button>
+
+                <span class="mx-0.5 h-4 w-px bg-slate-200" aria-hidden="true" />
+
+                <Menu as="div" class="relative inline-block text-left">
+                  <MenuButton
+                    :disabled="!canResetRecord(record) && !canRestorePrevious(record)"
+                    :title="
+                      canResetRecord(record) || canRestorePrevious(record)
+                        ? 'Reset to 0:00 or restore previous time'
+                        : 'Nothing to reset or locked'
+                    "
+                    class="inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-600 disabled:cursor-not-allowed disabled:opacity-35"
+                    aria-label="Reset record time options"
+                  >
+                    <RotateCcw class="h-4 w-4" aria-hidden="true" />
+                  </MenuButton>
+
+                  <transition
+                    enter-active-class="transition duration-100 ease-out"
+                    enter-from-class="transform scale-95 opacity-0"
+                    enter-to-class="transform scale-100 opacity-100"
+                    leave-active-class="transition duration-75 ease-in"
+                    leave-from-class="transform scale-100 opacity-100"
+                    leave-to-class="transform scale-95 opacity-0"
+                  >
+                    <MenuItems
+                      class="absolute right-0 z-30 mt-1 w-48 origin-top-right rounded-md border border-slate-200 bg-white p-1 text-left shadow-lg focus:outline-none"
+                    >
+                      <MenuItem v-slot="{ active }" :disabled="!canResetRecord(record)">
+                        <button
+                          type="button"
+                          :disabled="!canResetRecord(record)"
+                          :class="[
+                            active && canResetRecord(record) ? 'bg-slate-100 text-slate-900' : 'text-slate-700',
+                            'flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-40',
+                          ]"
+                          @click="emit('resetTime', record.id)"
+                        >
+                          <RotateCcw class="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                          <span>Reset to 0:00</span>
+                        </button>
+                      </MenuItem>
+                      <MenuItem v-slot="{ active }" :disabled="!canRestorePrevious(record)">
+                        <button
+                          type="button"
+                          :disabled="!canRestorePrevious(record)"
+                          :class="[
+                            active && canRestorePrevious(record) ? 'bg-slate-100 text-slate-900' : 'text-slate-700',
+                            'flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-40',
+                          ]"
+                          @click="emit('restorePreviousTime', record.id)"
+                        >
+                          <Undo2 class="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                          <span>
+                            {{
+                              canRestorePrevious(record)
+                                ? `Previous (${formatPreviousTime(record)})`
+                                : 'No previous value'
+                            }}
+                          </span>
+                        </button>
+                      </MenuItem>
+                    </MenuItems>
+                  </transition>
+                </Menu>
 
                 <button
                   type="button"
@@ -401,10 +481,10 @@ function resolveTicketLink(record: SupportRecord): string {
                 +{{ totalRemainderSeconds }}s
               </span>
             </td>
-            <td colspan="3" class="px-3.5 py-3 text-xs text-slate-500">
+            <td colspan="2" class="px-3.5 py-3 text-xs text-slate-500">
               {{ records.length }} item{{ records.length === 1 ? '' : 's' }}
             </td>
-            <td class="sticky right-0 z-10 border-l border-slate-200 bg-slate-50 px-3.5 py-3" />
+            <td v-if="!isReadOnly" class="sticky right-0 z-10 border-l border-slate-200 bg-slate-50 px-3.5 py-3" />
           </tr>
         </tfoot>
       </table>
