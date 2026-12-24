@@ -30,6 +30,7 @@ import {
   setDefaultServerSheetViewUrl as apiSetDefaultServerSheetViewUrl,
   setLocalServerWebhook as apiSetLocalServerWebhook,
   updateSharePasscode as apiUpdateSharePasscode,
+  updateViewSharePasscode as apiUpdateViewSharePasscode,
   verifySharedPasscode as apiVerifySharedPasscode,
   type ShareManageStatus,
   type SharedReportSnapshot,
@@ -67,6 +68,7 @@ export interface ShareClient {
   regenerateShareLink: typeof apiRegenerateShareLink
   regenerateViewShareLink?: typeof apiRegenerateViewShareLink
   updateSharePasscode: typeof apiUpdateSharePasscode
+  updateViewSharePasscode?: typeof apiUpdateViewSharePasscode
   revokeShareLink: typeof apiRevokeShareLink
   revokeViewShareLink?: typeof apiRevokeViewShareLink
   setDefaultServerSheetViewUrl?: typeof apiSetDefaultServerSheetViewUrl
@@ -147,6 +149,9 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       options.shareClient?.regenerateViewShareLink ??
       (options.shareClient ? undefined : apiRegenerateViewShareLink),
     updateSharePasscode: options.shareClient?.updateSharePasscode ?? apiUpdateSharePasscode,
+    updateViewSharePasscode:
+      options.shareClient?.updateViewSharePasscode ??
+      (options.shareClient ? undefined : apiUpdateViewSharePasscode),
     revokeShareLink: options.shareClient?.revokeShareLink ?? apiRevokeShareLink,
     revokeViewShareLink:
       options.shareClient?.revokeViewShareLink ??
@@ -2712,13 +2717,14 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     }
   }
 
-  async function generateViewShareLink(): Promise<ShareManageStatus | null> {
+  async function generateViewShareLink(passcode?: string): Promise<ShareManageStatus | null> {
     if (isSharedMode.value || isGloballyLocked.value || !shareApi.createViewShareLink) return null
     locks.isSyncingShare = true
     try {
       const status = await shareApi.createViewShareLink(
         activeReport.value,
         ownerKey.value,
+        passcode,
         undefined,
         currentJiraIdentity(),
       )
@@ -2739,13 +2745,14 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     }
   }
 
-  async function regenerateViewShareLink(): Promise<ShareManageStatus | null> {
+  async function regenerateViewShareLink(passcode?: string): Promise<ShareManageStatus | null> {
     if (isSharedMode.value || isGloballyLocked.value || !shareApi.regenerateViewShareLink) return null
     locks.isSyncingShare = true
     try {
       const status = await shareApi.regenerateViewShareLink(
         activeReport.value,
         ownerKey.value,
+        passcode,
         undefined,
         currentJiraIdentity(),
       )
@@ -2760,6 +2767,35 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       }
       const msg = err instanceof Error ? err.message : 'Unable to regenerate view-only link.'
       pushToast('error', 'Regenerate failed', msg)
+      return null
+    } finally {
+      locks.isSyncingShare = false
+    }
+  }
+
+  async function setViewSharePasscode(passcode: string): Promise<ShareManageStatus | null> {
+    if (isSharedMode.value || isGloballyLocked.value || !shareApi.updateViewSharePasscode) return null
+    locks.isSyncingShare = true
+    try {
+      const status = await shareApi.updateViewSharePasscode(
+        activeReport.value.id,
+        passcode,
+        ownerKey.value,
+      )
+      setReportStatus(activeReport.value.id, status)
+      pushToast(
+        'success',
+        status.viewHasPasscode ? 'View-only passcode updated' : 'View-only passcode removed',
+        status.viewHasPasscode ? 'Existing view-only sessions must enter the new passcode.' : undefined,
+      )
+      return status
+    } catch (err) {
+      if (err instanceof ShareOwnerAuthError) {
+        ownerAuthRequired.value = true
+        shareWebhookConfigured.value = err.webhookConfigured
+      }
+      const msg = err instanceof Error ? err.message : 'Unable to update view-only passcode.'
+      pushToast('error', 'Passcode update failed', msg)
       return null
     } finally {
       locks.isSyncingShare = false
@@ -2996,6 +3032,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     revokeShareLink,
     generateViewShareLink,
     regenerateViewShareLink,
+    setViewSharePasscode,
     revokeViewShareLink,
     saveHiddenWebhookUrl,
     exitSharedMode,

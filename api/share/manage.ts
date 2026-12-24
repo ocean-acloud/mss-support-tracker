@@ -60,6 +60,7 @@ interface ManageRequestBody {
     | 'regenerateView'
     | 'revokeView'
     | 'setPasscode'
+    | 'setViewPasscode'
     | 'setDefaultSheetViewUrl'
     | 'setLocalWebhook'
     | 'pushOneDrive'
@@ -93,6 +94,7 @@ function buildStatusPayload(
     version: record?.version ?? 0,
     updatedAt: record?.updatedAt ?? null,
     hasPasscode: Boolean(record?.passcodeHash),
+    viewHasPasscode: Boolean(record?.viewPasscodeHash),
     webhookConfigured,
     defaultSheetViewUrl,
     deleteCallbackUrl,
@@ -745,11 +747,21 @@ async function handleManageRequest(req: IncomingMessage, res: ServerResponse): P
       buildServerReportExcel(sourceReport).fileName
     const nowIso = new Date().toISOString()
     const prevViewToken = existing?.viewToken
+    const rawPasscode = body.passcode
+    let nextViewPasscodeHash = existing?.viewPasscodeHash
+    if (action === 'createView') {
+      const trimmed = (rawPasscode ?? '').trim()
+      if (trimmed) nextViewPasscodeHash = hashPasscode(trimmed)
+    } else if (typeof rawPasscode === 'string') {
+      nextViewPasscodeHash = rawPasscode.trim() ? hashPasscode(rawPasscode.trim()) : undefined
+    }
     const nextRecord: ShareRecord = existing
       ? {
           ...existing,
           viewToken: generateViewShareToken(),
           viewRevoked: false,
+          viewPasscodeHash: nextViewPasscodeHash,
+          viewSessionSecret: generateSessionSecret(),
           updatedAt: nowIso,
           creatorHash,
           jiraOwnerHash,
@@ -762,6 +774,8 @@ async function handleManageRequest(req: IncomingMessage, res: ServerResponse): P
           revoked: true,
           viewToken: generateViewShareToken(),
           viewRevoked: false,
+          viewPasscodeHash: nextViewPasscodeHash,
+          viewSessionSecret: generateSessionSecret(),
           version: 1,
           report: {
             ...sourceReport,
@@ -777,6 +791,30 @@ async function handleManageRequest(req: IncomingMessage, res: ServerResponse): P
           lastSyncedFileName: resolvedFileName,
         }
     await saveShareRecord(nextRecord, undefined, prevViewToken)
+    await registerReportForCreator(reportId, creatorHash, jiraOwnerHash)
+    sendJson(res, 200, {
+      creatorKey: identity.creatorKey,
+      ...buildStatusPayload(nextRecord, webhookConfigured, defaultSheetViewUrl, deleteCallbackUrl),
+    })
+    return
+  }
+
+  if (action === 'setViewPasscode') {
+    if (!existing || existing.viewRevoked || !existing.viewToken) {
+      sendJson(res, 400, { error: 'Generate an active view-only share link first.' })
+      return
+    }
+    const trimmedPasscode = (body.passcode ?? '').trim()
+    const nextRecord: ShareRecord = {
+      ...existing,
+      viewPasscodeHash: trimmedPasscode ? hashPasscode(trimmedPasscode) : undefined,
+      viewSessionSecret: generateSessionSecret(),
+      updatedAt: new Date().toISOString(),
+      creatorHash,
+      jiraOwnerHash,
+      defaultSheetViewUrl: defaultSheetViewUrl || undefined,
+    }
+    await saveShareRecord(nextRecord)
     await registerReportForCreator(reportId, creatorHash, jiraOwnerHash)
     sendJson(res, 200, {
       creatorKey: identity.creatorKey,

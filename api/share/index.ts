@@ -86,7 +86,9 @@ async function handleShareRequest(req: IncomingMessage, res: ServerResponse): Pr
   const webhook = await getServerTeamsWebhook()
   const webhookConfigured = Boolean(webhook)
   const defaultSheetViewUrl = await getEffectiveDefaultSheetViewUrl(record.creatorHash, record)
-  const hasPasscode = Boolean(record.passcodeHash)
+  const activePasscodeHash =
+    accessMode === 'view' ? record.viewPasscodeHash : record.passcodeHash
+  const hasPasscode = Boolean(activePasscodeHash)
   const clientIp = getClientIp(req)
 
   // POST /api/share?token=... verifies passcode & sets persistent HttpOnly; SameSite=Strict cookie
@@ -112,7 +114,7 @@ async function handleShareRequest(req: IncomingMessage, res: ServerResponse): Pr
       const hasCreatorBypass = Boolean(
         reqCreatorHash && record.creatorHash && reqCreatorHash === record.creatorHash,
       )
-      if (record.passcodeHash && !verifyShareAuthCookie(req, record, token) && !hasCreatorBypass) {
+      if (activePasscodeHash && !verifyShareAuthCookie(req, record, token) && !hasCreatorBypass) {
         sendJson(res, 401, {
           error: 'Passcode required to access this shared report.',
           passcodeRequired: true,
@@ -152,7 +154,7 @@ async function handleShareRequest(req: IncomingMessage, res: ServerResponse): Pr
       return
     }
 
-    if (!record.passcodeHash) {
+    if (!activePasscodeHash) {
       sendJson(res, 200, {
         report: record.report,
         version: record.version,
@@ -176,7 +178,7 @@ async function handleShareRequest(req: IncomingMessage, res: ServerResponse): Pr
     }
 
     const candidate = typeof body.passcode === 'string' ? body.passcode : ''
-    if (!candidate || !verifyPasscode(candidate, record.passcodeHash)) {
+    if (!candidate || !verifyPasscode(candidate, activePasscodeHash)) {
       const failure = await recordPasscodeFailure(token, clientIp)
       if (failure.locked) {
         res.setHeader('Retry-After', String(failure.retryAfterSeconds))
@@ -214,7 +216,7 @@ async function handleShareRequest(req: IncomingMessage, res: ServerResponse): Pr
     reqCreatorHash && record.creatorHash && reqCreatorHash === record.creatorHash,
   )
   const hasValidCookie = verifyShareAuthCookie(req, record, token)
-  if (record.passcodeHash && !hasValidCookie && !hasCreatorBypass) {
+  if (activePasscodeHash && !hasValidCookie && !hasCreatorBypass) {
     clearShareAuthCookie(req, res)
     sendJson(res, 401, {
       error: 'Passcode required to access this shared report.',
@@ -223,7 +225,7 @@ async function handleShareRequest(req: IncomingMessage, res: ServerResponse): Pr
     })
     return
   }
-  if (record.passcodeHash && hasCreatorBypass && !hasValidCookie) {
+  if (activePasscodeHash && hasCreatorBypass && !hasValidCookie) {
     setShareAuthCookie(req, res, record, token)
   }
 

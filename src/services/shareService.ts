@@ -9,6 +9,7 @@ export interface ShareManageStatus {
   version: number
   updatedAt: string | null
   hasPasscode?: boolean
+  viewHasPasscode?: boolean
   webhookConfigured: boolean
   defaultSheetViewUrl?: string
   deleteCallbackUrl?: string
@@ -450,6 +451,7 @@ export async function revokeShareLink(
 export async function createViewShareLink(
   report: ReportDocument,
   creatorKey?: string,
+  passcode?: string,
   fetchFn: typeof fetch = globalThis.fetch,
   jiraIdentity?: string,
 ): Promise<ShareManageStatus> {
@@ -461,6 +463,7 @@ export async function createViewShareLink(
       action: 'createView',
       reportId: report.id,
       report,
+      passcode,
       jiraIdentity,
       clientOrigin: getClientOrigin(),
     }),
@@ -479,6 +482,7 @@ export async function createViewShareLink(
 export async function regenerateViewShareLink(
   report: ReportDocument,
   creatorKey?: string,
+  passcode?: string,
   fetchFn: typeof fetch = globalThis.fetch,
   jiraIdentity?: string,
 ): Promise<ShareManageStatus> {
@@ -490,6 +494,7 @@ export async function regenerateViewShareLink(
       action: 'regenerateView',
       reportId: report.id,
       report,
+      passcode,
       jiraIdentity,
       clientOrigin: getClientOrigin(),
     }),
@@ -500,6 +505,29 @@ export async function regenerateViewShareLink(
   }
   if (!res.ok) {
     const info = await parseErrorBody(res, `Failed to regenerate view-only link (HTTP ${res.status}).`)
+    throw new Error(info.error)
+  }
+  return (await res.json()) as ShareManageStatus
+}
+
+export async function updateViewSharePasscode(
+  reportId: string,
+  passcode: string,
+  ownerKey?: string,
+  fetchFn: typeof fetch = globalThis.fetch,
+): Promise<ShareManageStatus> {
+  const res = await fetchFn('/api/share/manage', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: ownerHeaders(ownerKey),
+    body: JSON.stringify({ action: 'setViewPasscode', reportId, passcode }),
+  })
+  if (res.status === 401) {
+    const info = await parseErrorBody(res, 'Owner authentication required.')
+    throw new ShareOwnerAuthError(info.error, Boolean(info.webhookConfigured))
+  }
+  if (!res.ok) {
+    const info = await parseErrorBody(res, `Failed to update view-only passcode (HTTP ${res.status}).`)
     throw new Error(info.error)
   }
   return (await res.json()) as ShareManageStatus

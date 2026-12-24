@@ -6,7 +6,18 @@ import {
   TransitionChild,
   TransitionRoot,
 } from '@headlessui/vue'
-import { Check, Copy, ExternalLink, KeyRound, Link2, RefreshCw, Trash2 } from 'lucide-vue-next'
+import {
+  Check,
+  Copy,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Link2,
+  RefreshCw,
+  Shuffle,
+  Trash2,
+} from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import type { ShareManageStatus } from '../services/shareService'
 import type { ReportDocument } from '../types/report'
@@ -25,22 +36,47 @@ const emit = defineEmits<{
   regenerate: [passcode?: string]
   setPasscode: [passcode: string]
   revoke: []
-  generateView: []
-  regenerateView: []
+  generateView: [passcode: string]
+  regenerateView: [passcode?: string]
+  setViewPasscode: [passcode: string]
   revokeView: []
 }>()
 
-const copied = ref(false)
-const copiedView = ref(false)
+const PASSCODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
+
+function generateRandomPasscode(): string {
+  const bytes = new Uint8Array(12)
+  if (typeof globalThis.crypto !== 'undefined' && globalThis.crypto.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes)
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256)
+    }
+  }
+  let raw = ''
+  for (let i = 0; i < bytes.length; i++) {
+    raw += PASSCODE_ALPHABET[bytes[i] % PASSCODE_ALPHABET.length]
+  }
+  return `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`
+}
+
+type CopiedKey = 'share' | 'view' | 'editPass' | 'viewPass'
+
+const copiedKey = ref<CopiedKey | null>(null)
 const passcodeInput = ref('')
+const viewPasscodeInput = ref('')
+const showPasscode = ref(true)
+const showViewPasscode = ref(true)
 
 watch(
   () => props.open,
   (isOpen) => {
     if (!isOpen) return
-    copied.value = false
-    copiedView.value = false
-    passcodeInput.value = ''
+    copiedKey.value = null
+    showPasscode.value = true
+    showViewPasscode.value = true
+    passcodeInput.value = props.shareStatus?.active ? '' : generateRandomPasscode()
+    viewPasscodeInput.value = props.shareStatus?.viewActive ? '' : generateRandomPasscode()
   },
   { immediate: true },
 )
@@ -65,30 +101,27 @@ const viewShareUrl = computed(() => {
   return url.toString()
 })
 
-async function copyViewLink() {
-  if (!viewShareUrl.value) return
+async function copyText(value: string, key: CopiedKey) {
+  if (!value) return
   try {
-    await navigator.clipboard.writeText(viewShareUrl.value)
-    copiedView.value = true
+    await navigator.clipboard.writeText(value)
+    copiedKey.value = key
     window.setTimeout(() => {
-      copiedView.value = false
+      if (copiedKey.value === key) copiedKey.value = null
     }, 2000)
   } catch {
     // Clipboard unavailable
   }
 }
 
-async function copyLink() {
-  if (!shareUrl.value) return
-  try {
-    await navigator.clipboard.writeText(shareUrl.value)
-    copied.value = true
-    window.setTimeout(() => {
-      copied.value = false
-    }, 2000)
-  } catch {
-    // Clipboard unavailable
-  }
+function handleFillRandomEditPassword() {
+  passcodeInput.value = generateRandomPasscode()
+  showPasscode.value = true
+}
+
+function handleFillRandomViewPassword() {
+  viewPasscodeInput.value = generateRandomPasscode()
+  showViewPasscode.value = true
 }
 
 function handleGenerate() {
@@ -104,6 +137,21 @@ function handleUpdatePasscode() {
 function handleClearPasscode() {
   emit('setPasscode', '')
   passcodeInput.value = ''
+}
+
+function handleGenerateView() {
+  emit('generateView', viewPasscodeInput.value.trim())
+  viewPasscodeInput.value = ''
+}
+
+function handleUpdateViewPasscode() {
+  emit('setViewPasscode', viewPasscodeInput.value.trim())
+  viewPasscodeInput.value = ''
+}
+
+function handleClearViewPasscode() {
+  emit('setViewPasscode', '')
+  viewPasscodeInput.value = ''
 }
 </script>
 
@@ -135,21 +183,21 @@ function handleClearPasscode() {
           >
             <DialogPanel class="w-full max-w-lg rounded-lg border border-slate-200 bg-white p-6 shadow-xl">
               <DialogTitle class="text-base font-semibold text-slate-900">
-                Share Report &amp; Auto-Sync Link
+                Share Report &amp; Auto-Sync Links
               </DialogTitle>
               <p class="mt-1 text-xs text-slate-500">
-                Anyone opening this hash-protected link can edit records directly in this app for
+                Create an editable link or a separate view-only link for
                 <span class="font-medium text-slate-700">{{ activeReport.clientName || 'this report' }}</span>.
-                Changes sync back here and automatically trigger your hidden server-side Teams Webhook flow.
+                Random passwords are generated automatically — copy and share them separately with recipients.
               </p>
 
-              <!-- Share Status & URL -->
+              <!-- Edit Share Link -->
               <div class="mt-4 rounded-md border border-slate-200 bg-slate-50 p-4">
                 <div class="flex items-center justify-between gap-2">
                   <div class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-slate-600">
                     <Link2 class="h-4 w-4 text-indigo-600" aria-hidden="true" />
                     <span>
-                      {{ shareStatus?.active ? 'Active Share Link' : 'Not Shared Yet' }}
+                      {{ shareStatus?.active ? 'Active Edit Link' : 'Edit Share Link (Not Shared Yet)' }}
                     </span>
                   </div>
                   <div v-if="shareStatus?.active" class="flex items-center gap-1.5">
@@ -175,52 +223,84 @@ function handleClearPasscode() {
                       type="text"
                       readonly
                       :value="shareUrl"
-                      aria-label="Share link URL"
+                      aria-label="Edit share link URL"
                       class="block h-9 flex-1 rounded-md border border-slate-300 bg-white px-3 font-mono text-xs text-slate-700 focus:outline-none"
                       @focus="($event.target as HTMLInputElement).select()"
                     />
                     <button
                       type="button"
                       class="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
-                      @click="copyLink"
+                      @click="copyText(shareUrl, 'share')"
                     >
-                      <Check v-if="copied" class="h-4 w-4 text-emerald-600" aria-hidden="true" />
+                      <Check v-if="copiedKey === 'share'" class="h-4 w-4 text-emerald-600" aria-hidden="true" />
                       <Copy v-else class="h-4 w-4 text-slate-500" aria-hidden="true" />
-                      <span>{{ copied ? 'Copied' : 'Copy' }}</span>
+                      <span>{{ copiedKey === 'share' ? 'Copied' : 'Copy' }}</span>
                     </button>
                   </div>
 
-                  <!-- Passcode / PIN control for active link -->
+                  <!-- Passcode / Password control for active edit link -->
                   <div class="rounded border border-slate-200 bg-white p-2.5">
                     <label for="share-passcode-active" class="flex items-center gap-1.5 text-xs font-medium text-slate-700">
                       <KeyRound class="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-                      <span>{{ shareStatus.hasPasscode ? 'Change or Remove Passcode / PIN' : 'Set Passcode / PIN (Recommended)' }}</span>
+                      <span>{{ shareStatus.hasPasscode ? 'Change or Remove Password' : 'Set Password (Recommended)' }}</span>
                     </label>
-                    <div class="mt-1.5 flex flex-wrap gap-2">
+                    <div class="mt-1.5 flex items-center gap-1.5">
                       <input
                         id="share-passcode-active"
                         v-model="passcodeInput"
-                        type="password"
+                        :type="showPasscode ? 'text' : 'password'"
                         autocomplete="new-password"
-                        placeholder="Enter new passcode / PIN..."
-                        class="h-9 min-w-[160px] flex-1 rounded-md border border-slate-300 px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                        placeholder="Click Generate or type password..."
+                        class="h-9 min-w-0 flex-1 rounded-md border border-slate-300 px-3 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600"
                       />
                       <button
                         type="button"
+                        title="Generate random password"
+                        aria-label="Generate random edit password"
+                        class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+                        @click="handleFillRandomEditPassword"
+                      >
+                        <Shuffle class="h-4 w-4" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        :title="showPasscode ? 'Hide password' : 'Show password'"
+                        aria-label="Toggle edit password visibility"
+                        class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+                        @click="showPasscode = !showPasscode"
+                      >
+                        <EyeOff v-if="showPasscode" class="h-4 w-4" aria-hidden="true" />
+                        <Eye v-else class="h-4 w-4" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        :disabled="!passcodeInput.trim()"
+                        title="Copy password"
+                        aria-label="Copy edit password"
+                        class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+                        @click="copyText(passcodeInput.trim(), 'editPass')"
+                      >
+                        <Check v-if="copiedKey === 'editPass'" class="h-4 w-4 text-emerald-600" aria-hidden="true" />
+                        <Copy v-else class="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                    <div class="mt-2 flex flex-wrap gap-2">
+                      <button
+                        type="button"
                         :disabled="!passcodeInput.trim() || isBusy"
-                        class="inline-flex h-9 items-center justify-center rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
+                        class="inline-flex h-8 items-center justify-center rounded-md border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
                         @click="handleUpdatePasscode"
                       >
-                        Set PIN
+                        Set Password
                       </button>
                       <button
                         v-if="shareStatus.hasPasscode"
                         type="button"
                         :disabled="isBusy"
-                        class="inline-flex h-9 items-center justify-center rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-45"
+                        class="inline-flex h-8 items-center justify-center rounded-md border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-45"
                         @click="handleClearPasscode"
                       >
-                        Remove PIN
+                        Remove Password
                       </button>
                     </div>
                   </div>
@@ -233,7 +313,7 @@ function handleClearPasscode() {
                       class="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
                     >
                       <ExternalLink class="h-4 w-4 text-slate-500" aria-hidden="true" />
-                      <span>Open Shared Link</span>
+                      <span>Open Edit Link</span>
                     </a>
 
                     <button
@@ -261,16 +341,48 @@ function handleClearPasscode() {
                 <div v-else class="mt-3 space-y-2.5">
                   <div>
                     <label for="share-passcode-new" class="block text-xs font-medium text-slate-700">
-                      Passcode / PIN (optional, recommended)
+                      Password (auto-generated, clear for no password)
                     </label>
-                    <input
-                      id="share-passcode-new"
-                      v-model="passcodeInput"
-                      type="password"
-                      autocomplete="new-password"
-                      placeholder="Enter passcode for shared users..."
-                      class="mt-1 block h-9 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600"
-                    />
+                    <div class="mt-1 flex items-center gap-1.5">
+                      <input
+                        id="share-passcode-new"
+                        v-model="passcodeInput"
+                        :type="showPasscode ? 'text' : 'password'"
+                        autocomplete="new-password"
+                        placeholder="Optional password for edit users..."
+                        class="block h-9 min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-3 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                      />
+                      <button
+                        type="button"
+                        title="Generate random password"
+                        aria-label="Generate random edit password"
+                        class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+                        @click="handleFillRandomEditPassword"
+                      >
+                        <Shuffle class="h-4 w-4" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        :title="showPasscode ? 'Hide password' : 'Show password'"
+                        aria-label="Toggle edit password visibility"
+                        class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+                        @click="showPasscode = !showPasscode"
+                      >
+                        <EyeOff v-if="showPasscode" class="h-4 w-4" aria-hidden="true" />
+                        <Eye v-else class="h-4 w-4" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        :disabled="!passcodeInput.trim()"
+                        title="Copy password"
+                        aria-label="Copy edit password"
+                        class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+                        @click="copyText(passcodeInput.trim(), 'editPass')"
+                      >
+                        <Check v-if="copiedKey === 'editPass'" class="h-4 w-4 text-emerald-600" aria-hidden="true" />
+                        <Copy v-else class="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </div>
                   </div>
                   <button
                     type="button"
@@ -279,7 +391,7 @@ function handleClearPasscode() {
                     @click="handleGenerate"
                   >
                     <Link2 class="h-4 w-4" aria-hidden="true" />
-                    <span>Generate Share Link</span>
+                    <span>Generate Edit Link</span>
                   </button>
                 </div>
               </div>
@@ -293,18 +405,27 @@ function handleClearPasscode() {
                       {{ shareStatus?.viewActive ? 'View-Only Share Link' : 'View-Only Share Link (Not Created)' }}
                     </span>
                   </div>
-                  <span
-                    v-if="shareStatus?.viewActive"
-                    class="rounded bg-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-700"
-                  >
-                    Read-Only
-                  </span>
+                  <div v-if="shareStatus?.viewActive" class="flex items-center gap-1.5">
+                    <span
+                      :class="[
+                        'rounded px-2 py-0.5 text-[11px] font-medium',
+                        shareStatus.viewHasPasscode
+                          ? 'bg-indigo-100 text-indigo-800'
+                          : 'bg-slate-200 text-slate-700',
+                      ]"
+                    >
+                      {{ shareStatus.viewHasPasscode ? 'Passcode Protected' : 'No Passcode' }}
+                    </span>
+                    <span class="rounded bg-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                      Read-Only
+                    </span>
+                  </div>
                 </div>
                 <p class="mt-1 text-xs text-slate-500">
                   Separate link that lets recipients view live updates and analytics without editing. Does not affect your existing edit link.
                 </p>
 
-                <div v-if="shareStatus?.viewActive && viewShareUrl" class="mt-3 space-y-2.5">
+                <div v-if="shareStatus?.viewActive && viewShareUrl" class="mt-3 space-y-3">
                   <div class="flex items-center gap-2">
                     <input
                       type="text"
@@ -317,12 +438,79 @@ function handleClearPasscode() {
                     <button
                       type="button"
                       class="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
-                      @click="copyViewLink"
+                      @click="copyText(viewShareUrl, 'view')"
                     >
-                      <Check v-if="copiedView" class="h-4 w-4 text-emerald-600" aria-hidden="true" />
+                      <Check v-if="copiedKey === 'view'" class="h-4 w-4 text-emerald-600" aria-hidden="true" />
                       <Copy v-else class="h-4 w-4 text-slate-500" aria-hidden="true" />
-                      <span>{{ copiedView ? 'Copied' : 'Copy' }}</span>
+                      <span>{{ copiedKey === 'view' ? 'Copied' : 'Copy' }}</span>
                     </button>
+                  </div>
+
+                  <!-- Password control for active view-only link -->
+                  <div class="rounded border border-slate-200 bg-white p-2.5">
+                    <label for="view-passcode-active" class="flex items-center gap-1.5 text-xs font-medium text-slate-700">
+                      <KeyRound class="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                      <span>{{ shareStatus.viewHasPasscode ? 'Change or Remove Password' : 'Set Password (Recommended)' }}</span>
+                    </label>
+                    <div class="mt-1.5 flex items-center gap-1.5">
+                      <input
+                        id="view-passcode-active"
+                        v-model="viewPasscodeInput"
+                        :type="showViewPasscode ? 'text' : 'password'"
+                        autocomplete="new-password"
+                        placeholder="Click Generate or type password..."
+                        class="h-9 min-w-0 flex-1 rounded-md border border-slate-300 px-3 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                      />
+                      <button
+                        type="button"
+                        title="Generate random password"
+                        aria-label="Generate random view-only password"
+                        class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+                        @click="handleFillRandomViewPassword"
+                      >
+                        <Shuffle class="h-4 w-4" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        :title="showViewPasscode ? 'Hide password' : 'Show password'"
+                        aria-label="Toggle view-only password visibility"
+                        class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+                        @click="showViewPasscode = !showViewPasscode"
+                      >
+                        <EyeOff v-if="showViewPasscode" class="h-4 w-4" aria-hidden="true" />
+                        <Eye v-else class="h-4 w-4" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        :disabled="!viewPasscodeInput.trim()"
+                        title="Copy password"
+                        aria-label="Copy view-only password"
+                        class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+                        @click="copyText(viewPasscodeInput.trim(), 'viewPass')"
+                      >
+                        <Check v-if="copiedKey === 'viewPass'" class="h-4 w-4 text-emerald-600" aria-hidden="true" />
+                        <Copy v-else class="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                    <div class="mt-2 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        :disabled="!viewPasscodeInput.trim() || isBusy"
+                        class="inline-flex h-8 items-center justify-center rounded-md border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45"
+                        @click="handleUpdateViewPasscode"
+                      >
+                        Set Password
+                      </button>
+                      <button
+                        v-if="shareStatus.viewHasPasscode"
+                        type="button"
+                        :disabled="isBusy"
+                        class="inline-flex h-8 items-center justify-center rounded-md border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-45"
+                        @click="handleClearViewPasscode"
+                      >
+                        Remove Password
+                      </button>
+                    </div>
                   </div>
 
                   <div class="flex flex-wrap items-center gap-2">
@@ -340,7 +528,7 @@ function handleClearPasscode() {
                       type="button"
                       :disabled="isBusy"
                       class="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                      @click="emit('regenerateView')"
+                      @click="emit('regenerateView', viewPasscodeInput.trim() || undefined)"
                     >
                       <RefreshCw :class="['h-4 w-4 text-slate-500', isBusy ? 'animate-spin' : '']" aria-hidden="true" />
                       <span>Regenerate</span>
@@ -358,12 +546,57 @@ function handleClearPasscode() {
                   </div>
                 </div>
 
-                <div v-else class="mt-3">
+                <div v-else class="mt-3 space-y-2.5">
+                  <div>
+                    <label for="view-passcode-new" class="block text-xs font-medium text-slate-700">
+                      Password (auto-generated, clear for no password)
+                    </label>
+                    <div class="mt-1 flex items-center gap-1.5">
+                      <input
+                        id="view-passcode-new"
+                        v-model="viewPasscodeInput"
+                        :type="showViewPasscode ? 'text' : 'password'"
+                        autocomplete="new-password"
+                        placeholder="Optional password for view-only users..."
+                        class="block h-9 min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-3 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                      />
+                      <button
+                        type="button"
+                        title="Generate random password"
+                        aria-label="Generate random view-only password"
+                        class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+                        @click="handleFillRandomViewPassword"
+                      >
+                        <Shuffle class="h-4 w-4" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        :title="showViewPasscode ? 'Hide password' : 'Show password'"
+                        aria-label="Toggle view-only password visibility"
+                        class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+                        @click="showViewPasscode = !showViewPasscode"
+                      >
+                        <EyeOff v-if="showViewPasscode" class="h-4 w-4" aria-hidden="true" />
+                        <Eye v-else class="h-4 w-4" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        :disabled="!viewPasscodeInput.trim()"
+                        title="Copy password"
+                        aria-label="Copy view-only password"
+                        class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+                        @click="copyText(viewPasscodeInput.trim(), 'viewPass')"
+                      >
+                        <Check v-if="copiedKey === 'viewPass'" class="h-4 w-4 text-emerald-600" aria-hidden="true" />
+                        <Copy v-else class="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
                   <button
                     type="button"
                     :disabled="isBusy"
                     class="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                    @click="emit('generateView')"
+                    @click="handleGenerateView"
                   >
                     <Link2 class="h-4 w-4 text-slate-500" aria-hidden="true" />
                     <span>Generate View-Only Link</span>

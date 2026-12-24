@@ -724,8 +724,9 @@ function handleOpenSharedSheet() {
       @regenerate="(passcode?: string) => store.regenerateShareLink(passcode)"
       @set-passcode="(passcode: string) => store.setSharePasscode(passcode)"
       @revoke="store.revokeShareLink"
-      @generate-view="store.generateViewShareLink"
-      @regenerate-view="store.regenerateViewShareLink"
+      @generate-view="(passcode: string) => store.generateViewShareLink(passcode)"
+      @regenerate-view="(passcode?: string) => store.regenerateViewShareLink(passcode)"
+      @set-view-passcode="(passcode: string) => store.setViewSharePasscode(passcode)"
       @revoke-view="store.revokeViewShareLink"
     />
 

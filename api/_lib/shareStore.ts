@@ -54,6 +54,8 @@ export interface ShareRecord {
   updatedAt: string
   passcodeHash?: string
   sessionSecret: string
+  viewPasscodeHash?: string
+  viewSessionSecret?: string
   creatorHash?: string
   jiraOwnerHash?: string
   defaultSheetViewUrl?: string
@@ -293,7 +295,10 @@ export function verifyPasscode(passcode: string, storedHash: string): boolean {
 }
 
 export function signShareAuthCookie(record: ShareRecord, activeToken?: string): string {
-  const secret = record.sessionSecret || record.token || record.viewToken || ''
+  const isView = Boolean(activeToken && record.viewToken && activeToken === record.viewToken)
+  const secret = isView
+    ? record.viewSessionSecret || record.sessionSecret || record.viewToken || ''
+    : record.sessionSecret || record.token || record.viewToken || ''
   const targetToken = activeToken || record.token
   return createHmac('sha256', secret).update(targetToken).digest('base64url')
 }
@@ -338,7 +343,9 @@ export function verifyShareAuthCookie(
   record: ShareRecord,
   activeToken?: string,
 ): boolean {
-  if (!record.passcodeHash) return true
+  const isView = Boolean(activeToken && record.viewToken && activeToken === record.viewToken)
+  const activeHash = isView ? record.viewPasscodeHash : record.passcodeHash
+  if (!activeHash) return true
   const cookies = parseCookies(req)
   const provided = cookies[SHARE_AUTH_COOKIE]
   if (!provided) return false

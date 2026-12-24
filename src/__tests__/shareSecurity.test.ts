@@ -1025,42 +1025,75 @@ describe('shareStore security primitives', () => {
       expect(webhookCalls).toHaveLength(1)
       expect(webhookCalls[0].fileName).toBe('MSS-Report_Frontier-Wealth.xlsx')
 
-      // 7. Create independent view-only link without affecting the existing edit link
+      // 7. Create independent view-only link with its own passcode without affecting edit link
       const viewCreated = await invoke(shareManageHandler, {
         method: 'POST',
         url: '/api/share/manage',
         ip: '10.0.0.10',
         headers: { cookie: cookieHeader, 'x-creator-key': creatorKey },
-        body: { action: 'createView', reportId: report.id, report },
+        body: { action: 'createView', reportId: report.id, report, passcode: 'ViewPass-9999' },
       })
       expect(viewCreated.statusCode).toBe(200)
       expect(viewCreated.data.active).toBe(true)
       expect(viewCreated.data.token).toBe(token)
       expect(viewCreated.data.viewActive).toBe(true)
+      expect(viewCreated.data.viewHasPasscode).toBe(true)
       const viewToken = String(viewCreated.data.viewToken)
       expect(viewToken).toMatch(/^tkv_/)
       expect(viewToken).not.toBe(token)
 
-      // View-only GET succeeds with accessMode: 'view'
-      const viewGet = await invoke(shareIndexHandler, {
+      // View-only GET requires its passcode (401), unlocks via POST (200, accessMode: 'view')
+      const viewUnauth = await invoke(shareIndexHandler, {
         method: 'GET',
         url: `/api/share?token=${encodeURIComponent(viewToken)}`,
         ip: '10.0.0.30',
       })
+      expect(viewUnauth.statusCode).toBe(401)
+
+      const viewUnlock = await invoke(shareIndexHandler, {
+        method: 'POST',
+        url: `/api/share?token=${encodeURIComponent(viewToken)}`,
+        ip: '10.0.0.30',
+        headers: { origin: 'https://app.example.com' },
+        body: { passcode: 'ViewPass-9999' },
+      })
+      expect(viewUnlock.statusCode).toBe(200)
+      expect(viewUnlock.data.accessMode).toBe('view')
+      const viewCookie = viewUnlock.setCookies.find((c) => c.startsWith('mss_share_auth='))!.split(';')[0]
+
+      const viewGet = await invoke(shareIndexHandler, {
+        method: 'GET',
+        url: `/api/share?token=${encodeURIComponent(viewToken)}`,
+        ip: '10.0.0.30',
+        headers: { cookie: viewCookie },
+      })
       expect(viewGet.statusCode).toBe(200)
       expect(viewGet.data.accessMode).toBe('view')
 
-      // View-only PUT is rejected with 403 and never triggers webhook
+      // View-only PUT is rejected with 403 even with valid passcode cookie and never triggers webhook
       webhookCalls.length = 0
       const viewPut = await invoke(shareIndexHandler, {
         method: 'PUT',
         url: `/api/share?token=${encodeURIComponent(viewToken)}`,
         ip: '10.0.0.30',
-        headers: { origin: 'https://app.example.com' },
+        headers: { origin: 'https://app.example.com', cookie: viewCookie },
         body: { expectedVersion: viewGet.data.version, report },
       })
       expect(viewPut.statusCode).toBe(403)
       expect(webhookCalls).toHaveLength(0)
+
+      // Removing view-only passcode works independently and leaves edit link untouched
+      const viewPinRemoved = await invoke(shareManageHandler, {
+        method: 'POST',
+        url: '/api/share/manage',
+        ip: '10.0.0.10',
+        headers: { cookie: cookieHeader, 'x-creator-key': creatorKey },
+        body: { action: 'setViewPasscode', reportId: report.id, passcode: '' },
+      })
+      expect(viewPinRemoved.statusCode).toBe(200)
+      expect(viewPinRemoved.data.viewHasPasscode).toBe(false)
+      expect(viewPinRemoved.data.active).toBe(true)
+      expect(viewPinRemoved.data.token).toBe(token)
 
       // Revoking view-only link keeps edit link 100% active
       const viewRevoked = await invoke(shareManageHandler, {
