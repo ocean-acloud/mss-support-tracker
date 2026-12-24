@@ -566,4 +566,80 @@ describe('share link lifecycle, passcode auth & 2-way sync', () => {
     ownerStore.dispose()
     guestStore.dispose()
   })
+
+  it('live-polls updates on view-only shared links while blocking edits', async () => {
+    let version = 1
+    let serverReport: ReportDocument = {
+      id: 'rep-view-1',
+      clientName: 'Frontier Wealth',
+      reportPeriod: '2026-12',
+      title: 'Monthly MSS Report',
+      updatedAt: '2026-12-24T01:00:00Z',
+      records: [],
+    }
+    const viewStore = createReportStore({
+      storage: createMemoryStorage(),
+      shareToken: 'tkv_readonly_live_1',
+      shareClient: {
+        async fetchSharedReport(): Promise<SharedReportSnapshot> {
+          return {
+            report: JSON.parse(JSON.stringify(serverReport)) as ReportDocument,
+            version,
+            updatedAt: serverReport.updatedAt,
+            webhookConfigured: true,
+            accessMode: 'view',
+          }
+        },
+        async pushSharedReport() {
+          throw new Error('View-only store must never push edits')
+        },
+      },
+    })
+
+    expect(await viewStore.loadSharedReport()).toBe(true)
+    expect(viewStore.isReadOnlyShared.value).toBe(true)
+    expect(viewStore.records.value).toHaveLength(0)
+
+    // Local edits remain strictly blocked
+    expect(
+      viewStore.addRecord({
+        serviceType: 'Incident',
+        category: 'M365',
+        subCategory: 'Exchange Online',
+        taskDescription: 'Blocked edit',
+        itemApplication: '',
+        engineer: 'Guest',
+        minutes: 10,
+        ticketNo: 'MSS-9999',
+      }),
+    ).toBeNull()
+
+    // Remote update arrives -> view-only poll picks it up live with toast
+    version = 2
+    serverReport = {
+      ...serverReport,
+      updatedAt: '2026-12-24T01:05:00Z',
+      records: [
+        {
+          id: 'rec-live-1',
+          serviceType: 'Incident',
+          category: 'M365',
+          subCategory: 'Exchange Online',
+          taskDescription: 'Added by owner',
+          itemApplication: 'Exchange',
+          engineer: 'Ocean',
+          minutes: 30,
+          ticketNo: 'MSS-7777',
+          timerStartedAt: null,
+          createdAt: '2026-12-24T01:05:00Z',
+          updatedAt: '2026-12-24T01:05:00Z',
+        },
+      ],
+    }
+    expect(await viewStore.pollSharedReportIfIdle()).toBe(true)
+    expect(viewStore.shareVersion.value).toBe(2)
+    expect(viewStore.records.value.map((r) => r.ticketNo)).toEqual(['MSS-7777'])
+    expect(viewStore.toasts.value.some((t) => t.title === 'Shared report updated')).toBe(true)
+    viewStore.dispose()
+  })
 })

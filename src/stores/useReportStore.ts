@@ -590,6 +590,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       })
       .then((res) => {
         rememberCreatorKey(res.creatorKey)
+        notifySharePeers()
       })
       .catch((err) => {
         if (err instanceof ShareOwnerAuthError) {
@@ -732,6 +733,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
         rememberCreatorKey(res.creatorKey)
         if (res.synced) {
           pushToast('success', 'Auto-saved to OneDrive', fileName, 2500)
+      notifySharePeers()
         } else {
           pushToast('success', 'Saved to My Reports', targetReport.clientName || fileName, 2000)
         }
@@ -766,6 +768,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
         return
       }
       pushToast('success', 'Auto-saved to OneDrive', fileName, 2500)
+      notifySharePeers()
     } catch (err) {
       if (err instanceof ShareOwnerAuthError) {
         ownerAuthRequired.value = true
@@ -821,6 +824,8 @@ export function createReportStore(options: ReportStoreOptions = {}) {
           )
         } else if (!skipFlow && canAutoPushUnsharedToOneDrive()) {
           scheduleAutoOneDrivePush(activeReport.value.id)
+        } else if (skipFlow && ownerShareStatus.value?.viewActive) {
+          saveReportToServerQuietly(activeReport.value)
         }
       }
       return
@@ -2090,7 +2095,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       : ownerShareStatus.value?.active && ownerShareStatus.value.token
         ? ownerShareStatus.value.token
         : ''
-    if (!targetToken || isReadOnlyShared.value) return false
+    if (!targetToken) return false
 
     const prevStatus = shareStatus.value
     const currentVersion = isSharedMode.value
@@ -2730,6 +2735,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       )
       setReportStatus(activeReport.value.id, status)
       shareWebhookConfigured.value = status.webhookConfigured
+      notifySharePeers()
       pushToast('success', 'View-only link ready', 'Anyone with this link can view updates without editing.')
       return status
     } catch (err) {
@@ -2758,6 +2764,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       )
       setReportStatus(activeReport.value.id, status)
       shareWebhookConfigured.value = status.webhookConfigured
+      notifySharePeers()
       pushToast('success', 'View-only link regenerated', 'Previous view-only link was invalidated. Edit links remain unchanged.')
       return status
     } catch (err) {
@@ -2783,6 +2790,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
         ownerKey.value,
       )
       setReportStatus(activeReport.value.id, status)
+      notifySharePeers()
       pushToast(
         'success',
         status.viewHasPasscode ? 'View-only passcode updated' : 'View-only passcode removed',
@@ -2808,6 +2816,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     try {
       const status = await shareApi.revokeViewShareLink(activeReport.value.id, ownerKey.value)
       setReportStatus(activeReport.value.id, status)
+      notifySharePeers()
       pushToast('info', 'View-only link revoked', 'Edit share links remain unchanged.')
       return true
     } catch (err) {
