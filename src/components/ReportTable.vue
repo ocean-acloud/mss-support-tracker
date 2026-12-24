@@ -41,6 +41,26 @@ const inlineEditingId = ref<string | null>(null)
 const inlineTimeValue = ref('')
 const inlineInputRef = ref<HTMLInputElement | null>(null)
 
+const resetMenuPos = ref<{ top: number; bottom: number; right: number; openUp: boolean }>({
+  top: 0,
+  bottom: 0,
+  right: 0,
+  openUp: false,
+})
+
+function captureResetMenuPosition(event: MouseEvent) {
+  const el = event.currentTarget as HTMLElement | null
+  if (!el || typeof window === 'undefined') return
+  const rect = el.getBoundingClientRect()
+  const openUp = window.innerHeight - rect.bottom < 110
+  resetMenuPos.value = {
+    top: Math.round(rect.bottom + 4),
+    bottom: Math.round(window.innerHeight - rect.top + 4),
+    right: Math.max(8, Math.round(window.innerWidth - rect.right)),
+    openUp,
+  }
+}
+
 async function startInlineTimeEdit(record: SupportRecord) {
   if (!props.canEditRecord(record.id)) return
   inlineEditingId.value = record.id
@@ -376,57 +396,65 @@ function resolveTicketLink(record: SupportRecord): string {
                     "
                     class="inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-600 disabled:cursor-not-allowed disabled:opacity-35"
                     aria-label="Reset record time options"
+                    @click="captureResetMenuPosition"
                   >
                     <RotateCcw class="h-4 w-4" aria-hidden="true" />
                   </MenuButton>
 
-                  <transition
-                    enter-active-class="transition duration-100 ease-out"
-                    enter-from-class="transform scale-95 opacity-0"
-                    enter-to-class="transform scale-100 opacity-100"
-                    leave-active-class="transition duration-75 ease-in"
-                    leave-from-class="transform scale-100 opacity-100"
-                    leave-to-class="transform scale-95 opacity-0"
-                  >
-                    <MenuItems
-                      class="absolute right-0 z-30 mt-1 w-48 origin-top-right rounded-md border border-slate-200 bg-white p-1 text-left shadow-lg focus:outline-none"
+                  <Teleport to="body">
+                    <transition
+                      enter-active-class="transition duration-100 ease-out"
+                      enter-from-class="transform scale-95 opacity-0"
+                      enter-to-class="transform scale-100 opacity-100"
+                      leave-active-class="transition duration-75 ease-in"
+                      leave-from-class="transform scale-100 opacity-100"
+                      leave-to-class="transform scale-95 opacity-0"
                     >
-                      <MenuItem v-slot="{ active }" :disabled="!canResetRecord(record)">
-                        <button
-                          type="button"
-                          :disabled="!canResetRecord(record)"
-                          :class="[
-                            active && canResetRecord(record) ? 'bg-slate-100 text-slate-900' : 'text-slate-700',
-                            'flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-40',
-                          ]"
-                          @click="emit('resetTime', record.id)"
-                        >
-                          <RotateCcw class="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-                          <span>Reset to 0:00</span>
-                        </button>
-                      </MenuItem>
-                      <MenuItem v-slot="{ active }" :disabled="!canRestorePrevious(record)">
-                        <button
-                          type="button"
-                          :disabled="!canRestorePrevious(record)"
-                          :class="[
-                            active && canRestorePrevious(record) ? 'bg-slate-100 text-slate-900' : 'text-slate-700',
-                            'flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-40',
-                          ]"
-                          @click="emit('restorePreviousTime', record.id)"
-                        >
-                          <Undo2 class="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-                          <span>
-                            {{
-                              canRestorePrevious(record)
-                                ? `Previous (${formatPreviousTime(record)})`
-                                : 'No previous value'
-                            }}
-                          </span>
-                        </button>
-                      </MenuItem>
-                    </MenuItems>
-                  </transition>
+                      <MenuItems
+                        :style="
+                          resetMenuPos.openUp
+                            ? { bottom: `${resetMenuPos.bottom}px`, right: `${resetMenuPos.right}px` }
+                            : { top: `${resetMenuPos.top}px`, right: `${resetMenuPos.right}px` }
+                        "
+                        class="fixed z-50 w-48 origin-top-right rounded-md border border-slate-200 bg-white p-1 text-left shadow-lg focus:outline-none"
+                      >
+                        <MenuItem v-slot="{ active }" :disabled="!canResetRecord(record)">
+                          <button
+                            type="button"
+                            :disabled="!canResetRecord(record)"
+                            :class="[
+                              active && canResetRecord(record) ? 'bg-slate-100 text-slate-900' : 'text-slate-700',
+                              'flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-40',
+                            ]"
+                            @click="emit('resetTime', record.id)"
+                          >
+                            <RotateCcw class="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                            <span>Reset to 0:00</span>
+                          </button>
+                        </MenuItem>
+                        <MenuItem v-slot="{ active }" :disabled="!canRestorePrevious(record)">
+                          <button
+                            type="button"
+                            :disabled="!canRestorePrevious(record)"
+                            :class="[
+                              active && canRestorePrevious(record) ? 'bg-slate-100 text-slate-900' : 'text-slate-700',
+                              'flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-40',
+                            ]"
+                            @click="emit('restorePreviousTime', record.id)"
+                          >
+                            <Undo2 class="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                            <span>
+                              {{
+                                canRestorePrevious(record)
+                                  ? `Previous (${formatPreviousTime(record)})`
+                                  : 'No previous value'
+                              }}
+                            </span>
+                          </button>
+                        </MenuItem>
+                      </MenuItems>
+                    </transition>
+                  </Teleport>
                 </Menu>
 
                 <button
