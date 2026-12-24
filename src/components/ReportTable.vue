@@ -2,7 +2,7 @@
 import { Menu, MenuButton, MenuItem, MenuItems } from '@headlessui/vue'
 import { ExternalLink, Pencil, Play, Plus, RotateCcw, Square, Ticket, Trash2, Undo2 } from 'lucide-vue-next'
 import { nextTick, ref } from 'vue'
-import { REPORT_COLUMNS, type SupportRecord } from '../types/report'
+import { type SupportRecord } from '../types/report'
 import { dateOnlyOf, formatMonthLabel, recordCreatedIso } from '../utils/month'
 import { formatElapsedSeconds, formatMinutes, parseTimeInput } from '../utils/time'
 
@@ -180,22 +180,46 @@ function resolveTicketLink(record: SupportRecord): string {
       <table class="w-max min-w-full divide-y divide-slate-200 text-left text-sm">
         <thead class="bg-slate-50">
           <tr>
+            <th scope="col" class="w-14 whitespace-nowrap px-3.5 py-2.5 text-center text-xs font-semibold uppercase tracking-wide text-slate-600">
+              No.
+            </th>
+            <th scope="col" class="whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
+              Service Type
+            </th>
+            <th scope="col" class="whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
+              Category
+            </th>
+            <th scope="col" class="whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
+              Sub-Category
+            </th>
+            <th scope="col" class="whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
+              Task Description
+            </th>
+            <th scope="col" class="whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
+              Item / Application
+            </th>
+            <th scope="col" class="whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
+              Engineer
+            </th>
+            <th scope="col" class="whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
+              Ticket No
+            </th>
+            <th scope="col" class="whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
+              Created
+            </th>
             <th
-              v-for="col in REPORT_COLUMNS"
-              :key="col"
               scope="col"
               :class="[
-                'whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600',
-                col === 'No.' ? 'w-14 text-center' : '',
-                col === 'Time Spent (h:mm)' ? 'text-right' : '',
+                'sticky z-10 whitespace-nowrap border-l border-indigo-200 bg-indigo-50 px-3.5 py-2.5 text-right text-xs font-semibold uppercase tracking-wide text-indigo-800',
+                isReadOnly ? 'right-0' : 'right-[236px]',
               ]"
             >
-              {{ col }}
+              Time Spent (h:mm)
             </th>
             <th
               v-if="!isReadOnly"
               scope="col"
-              class="sticky right-0 z-10 whitespace-nowrap border-l border-slate-200 bg-slate-50 px-3.5 py-2.5 text-right text-xs font-semibold uppercase tracking-wide text-slate-600"
+              class="sticky right-0 z-10 w-[236px] min-w-[236px] whitespace-nowrap border-l border-slate-200 bg-slate-50 px-3 py-2.5 text-right text-xs font-semibold uppercase tracking-wide text-slate-600"
             >
               Timer &amp; Actions
             </th>
@@ -282,50 +306,6 @@ function resolveTicketLink(record: SupportRecord): string {
               {{ record.engineer || '—' }}
             </td>
 
-            <!-- 6. Time Spent (h:mm) - Inline Editable in edit mode -->
-            <td class="whitespace-nowrap px-3.5 py-3 text-right">
-              <span
-                v-if="isReadOnly"
-                class="inline-flex items-baseline gap-1 font-semibold text-slate-900 tabular-nums"
-              >
-                <span>{{ formatMinutes(record.minutes) }}</span>
-                <span
-                  v-if="(record.remainderSeconds ?? 0) > 0"
-                  class="text-[11px] font-normal text-slate-500"
-                >
-                  +{{ record.remainderSeconds }}s
-                </span>
-              </span>
-              <input
-                v-else-if="inlineEditingId === record.id"
-                ref="inlineInputRef"
-                v-model="inlineTimeValue"
-                type="text"
-                aria-label="Edit time spent"
-                placeholder="h:mm"
-                class="h-7 w-20 rounded border border-indigo-500 bg-white px-2 text-right text-sm font-semibold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-600"
-                @keydown.enter.prevent="commitInlineTimeEdit(record)"
-                @keydown.escape.prevent="cancelInlineTimeEdit"
-                @blur="commitInlineTimeEdit(record)"
-              />
-              <button
-                v-else
-                type="button"
-                :disabled="!canEditRecord(record.id)"
-                :title="canEditRecord(record.id) ? 'Click to edit time (h:mm or minutes)' : 'Stop timer before editing time'"
-                class="inline-flex items-baseline gap-1 rounded px-1.5 py-0.5 font-semibold text-slate-900 tabular-nums transition hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-600 disabled:cursor-not-allowed disabled:hover:bg-transparent"
-                @click="startInlineTimeEdit(record)"
-              >
-                <span>{{ formatMinutes(record.minutes) }}</span>
-                <span
-                  v-if="(record.remainderSeconds ?? 0) > 0"
-                  class="text-[11px] font-normal text-slate-500"
-                >
-                  +{{ record.remainderSeconds }}s
-                </span>
-              </button>
-            </td>
-
             <!-- 7. Ticket No -->
             <td class="whitespace-nowrap px-3.5 py-3 font-mono text-xs font-medium text-slate-700">
               <a
@@ -347,11 +327,63 @@ function resolveTicketLink(record: SupportRecord): string {
               {{ dateOnlyOf(recordCreatedIso(record)) || '—' }}
             </td>
 
+            <!-- Sticky Highlighted Time Spent (h:mm) - Always Visible -->
+            <td
+              :class="[
+                'sticky z-10 whitespace-nowrap border-l border-indigo-200 px-3.5 py-3 text-right transition-colors',
+                isReadOnly ? 'right-0' : 'right-[236px]',
+                editingRecordId === record.id || record.timerStartedAt !== null
+                  ? 'bg-indigo-100'
+                  : 'bg-indigo-50',
+              ]"
+            >
+              <span
+                v-if="isReadOnly"
+                class="inline-flex items-baseline gap-1 font-semibold text-indigo-900 tabular-nums"
+              >
+                <span>{{ formatMinutes(record.minutes) }}</span>
+                <span
+                  v-if="(record.remainderSeconds ?? 0) > 0"
+                  class="text-[11px] font-normal text-indigo-700"
+                >
+                  +{{ record.remainderSeconds }}s
+                </span>
+              </span>
+              <input
+                v-else-if="inlineEditingId === record.id"
+                ref="inlineInputRef"
+                v-model="inlineTimeValue"
+                type="text"
+                aria-label="Edit time spent"
+                placeholder="h:mm"
+                class="h-7 w-20 rounded border border-indigo-500 bg-white px-2 text-right text-sm font-semibold text-indigo-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                @keydown.enter.prevent="commitInlineTimeEdit(record)"
+                @keydown.escape.prevent="cancelInlineTimeEdit"
+                @blur="commitInlineTimeEdit(record)"
+              />
+              <button
+                v-else
+                type="button"
+                :disabled="!canEditRecord(record.id)"
+                :title="canEditRecord(record.id) ? 'Click to edit time (h:mm or minutes)' : 'Stop timer before editing time'"
+                class="inline-flex items-baseline gap-1 rounded px-1.5 py-0.5 font-semibold text-indigo-900 tabular-nums transition hover:bg-indigo-100 focus:outline-none focus:ring-2 focus:ring-indigo-600 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+                @click="startInlineTimeEdit(record)"
+              >
+                <span>{{ formatMinutes(record.minutes) }}</span>
+                <span
+                  v-if="(record.remainderSeconds ?? 0) > 0"
+                  class="text-[11px] font-normal text-indigo-700"
+                >
+                  +{{ record.remainderSeconds }}s
+                </span>
+              </button>
+            </td>
+
             <!-- Sticky Timer & Row Actions (Always Visible on All Screen Sizes) -->
             <td
               v-if="!isReadOnly"
               :class="[
-                'sticky right-0 z-10 whitespace-nowrap border-l border-slate-200 px-3 py-2.5 text-right',
+                'sticky right-0 z-10 w-[236px] min-w-[236px] whitespace-nowrap border-l border-slate-200 px-3 py-2.5 text-right',
                 editingRecordId === record.id
                   ? 'bg-indigo-50'
                   : record.timerStartedAt !== null
@@ -497,22 +529,30 @@ function resolveTicketLink(record: SupportRecord): string {
 
         <tfoot class="border-t border-slate-200 bg-slate-50">
           <tr>
-            <td colspan="7" class="px-3.5 py-3 text-right text-xs font-semibold uppercase tracking-wide text-slate-600">
+            <td colspan="9" class="px-3.5 py-3 text-right text-xs font-semibold uppercase tracking-wide text-slate-600">
               Total Support Time
+              <span class="ml-2 font-normal normal-case text-slate-500">
+                ({{ records.length }} item{{ records.length === 1 ? '' : 's' }})
+              </span>
             </td>
-            <td class="whitespace-nowrap px-3.5 py-3 text-right text-sm font-bold text-slate-900 tabular-nums">
+            <td
+              :class="[
+                'sticky z-10 whitespace-nowrap border-l border-indigo-200 bg-indigo-100 px-3.5 py-3 text-right text-sm font-bold text-indigo-900 tabular-nums',
+                isReadOnly ? 'right-0' : 'right-[236px]',
+              ]"
+            >
               {{ totalTimeFormatted }}
               <span
                 v-if="totalRemainderSeconds > 0"
-                class="ml-1 text-xs font-normal text-slate-500"
+                class="ml-1 text-xs font-normal text-indigo-700"
               >
                 +{{ totalRemainderSeconds }}s
               </span>
             </td>
-            <td colspan="2" class="px-3.5 py-3 text-xs text-slate-500">
-              {{ records.length }} item{{ records.length === 1 ? '' : 's' }}
-            </td>
-            <td v-if="!isReadOnly" class="sticky right-0 z-10 border-l border-slate-200 bg-slate-50 px-3.5 py-3" />
+            <td
+              v-if="!isReadOnly"
+              class="sticky right-0 z-10 w-[236px] min-w-[236px] border-l border-slate-200 bg-slate-50 px-3 py-3"
+            />
           </tr>
         </tfoot>
       </table>

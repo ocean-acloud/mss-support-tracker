@@ -128,10 +128,15 @@
     background-color: rgba(99, 102, 241, 0.16);
   }
 
-  /* Keep sticky row action cell opaque so scrolled text never bleeds through */
+  /* Keep sticky row action & highlighted time spent cells opaque so scrolled text never bleeds through */
+  html.dark th.sticky.bg-indigo-50,
   html.dark td.sticky.bg-indigo-50,
   html.dark td.sticky.bg-indigo-50\/90 {
-    background-color: #1c2440;
+    background-color: #18203a;
+  }
+
+  html.dark td.sticky.bg-indigo-100 {
+    background-color: #1f294d;
   }
 
   html.dark .bg-indigo-100 {
