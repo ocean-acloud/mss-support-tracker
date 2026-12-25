@@ -1,12 +1,23 @@
 import type {
   JiraDateRange,
   JiraSpace,
+  JiraTicket,
   OneDriveConfig,
   ReportDocument,
   SupportRecord,
 } from '../types/report'
 
 export const STORAGE_KEY = 'mss_support_tracking_v1'
+export const JIRA_TICKET_CACHE_KEY = 'mss_jira_ticket_cache_v1'
+export const JIRA_TICKET_CACHE_TTL_MS = 5 * 60 * 1000
+const MAX_CACHED_JIRA_TICKETS = 500
+
+export interface JiraTicketCacheEntry {
+  key: string
+  savedAt: number
+  isCompleteUnfiltered: boolean
+  tickets: JiraTicket[]
+}
 
 const VALID_DATE_RANGES = new Set<JiraDateRange>(['30d', '90d', '365d', 'all'])
 
@@ -215,5 +226,71 @@ export function savePersistedState(
     return true
   } catch {
     return false
+  }
+}
+
+export function loadCachedJiraTickets(
+  cacheKey: string,
+  storage: Storage | undefined = globalThis.localStorage,
+  maxAgeMs: number = JIRA_TICKET_CACHE_TTL_MS,
+  nowMs: number = Date.now(),
+): { tickets: JiraTicket[]; isCompleteUnfiltered: boolean; savedAt: number } | null {
+  if (!storage || !cacheKey) return null
+  try {
+    const raw = storage.getItem(JIRA_TICKET_CACHE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<JiraTicketCacheEntry> | null
+    if (
+      !parsed ||
+      parsed.key !== cacheKey ||
+      !Array.isArray(parsed.tickets) ||
+      typeof parsed.savedAt !== 'number' ||
+      !Number.isFinite(parsed.savedAt)
+    ) {
+      return null
+    }
+    if (nowMs < parsed.savedAt || nowMs - parsed.savedAt > maxAgeMs) {
+      return null
+    }
+    return {
+      tickets: parsed.tickets,
+      isCompleteUnfiltered: Boolean(parsed.isCompleteUnfiltered),
+      savedAt: parsed.savedAt,
+    }
+  } catch {
+    return null
+  }
+}
+
+export function saveCachedJiraTickets(
+  cacheKey: string,
+  tickets: JiraTicket[],
+  isCompleteUnfiltered: boolean,
+  storage: Storage | undefined = globalThis.localStorage,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!storage || !cacheKey) return false
+  try {
+    const entry: JiraTicketCacheEntry = {
+      key: cacheKey,
+      savedAt: nowMs,
+      isCompleteUnfiltered,
+      tickets: tickets.slice(0, MAX_CACHED_JIRA_TICKETS),
+    }
+    storage.setItem(JIRA_TICKET_CACHE_KEY, JSON.stringify(entry))
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function clearCachedJiraTickets(
+  storage: Storage | undefined = globalThis.localStorage,
+): void {
+  if (!storage) return
+  try {
+    storage.removeItem(JIRA_TICKET_CACHE_KEY)
+  } catch {
+    // Ignore storage removal errors
   }
 }

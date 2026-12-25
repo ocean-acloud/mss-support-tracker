@@ -22,6 +22,8 @@ import { formatMinutes } from '../utils/time'
 import { dateOnlyOf } from '../utils/month'
 import ClientCombobox from './ClientCombobox.vue'
 import MonthSelect from './MonthSelect.vue'
+import TablePagination from './TablePagination.vue'
+import TableSkeleton from './TableSkeleton.vue'
 
 const props = defineProps<{
   session: JiraSessionInfo
@@ -67,6 +69,8 @@ const filters = reactive<JiraFilterState>({
 })
 
 const selectedKeys = ref<Set<string>>(new Set())
+const currentPage = ref(1)
+const pageSize = ref<number>(25)
 
 // Keep Jira tab filters synced with persisted Space & Company selection
 watch(
@@ -107,6 +111,45 @@ const filteredTickets = computed(() => {
     .map((ticket, index) => ({ ticket, index, t: ts(ticket) }))
     .sort((a, b) => b.t - a.t || a.index - b.index)
     .map((entry) => entry.ticket)
+})
+
+const totalPages = computed(() =>
+  pageSize.value <= 0 ? 1 : Math.max(1, Math.ceil(filteredTickets.value.length / pageSize.value)),
+)
+
+const paginatedTickets = computed(() => {
+  if (pageSize.value <= 0) return filteredTickets.value
+  const safePage = Math.min(Math.max(1, currentPage.value), totalPages.value)
+  const start = (safePage - 1) * pageSize.value
+  return filteredTickets.value.slice(start, start + pageSize.value)
+})
+
+watch(
+  () => [
+    filters.space,
+    filters.company,
+    filters.reporter,
+    filters.assignee,
+    filters.status,
+    filters.serviceType,
+    filters.category,
+    filters.search,
+    filters.month,
+    filters.hideImported,
+    props.dateRange,
+  ],
+  () => {
+    currentPage.value = 1
+  },
+)
+
+watch([() => filteredTickets.value.length, pageSize], () => {
+  if (currentPage.value > totalPages.value) {
+    currentPage.value = totalPages.value
+  }
+  if (currentPage.value < 1) {
+    currentPage.value = 1
+  }
 })
 
 // Keep selection aligned with still-existing tickets when list refreshes
@@ -474,7 +517,7 @@ function handleImport() {
     </div>
 
     <!-- Ticket List or Session Fallback -->
-    <div class="overflow-hidden rounded-lg border border-slate-200 bg-white">
+    <div class="rounded-lg border border-slate-200 bg-white">
       <div v-if="session.status !== 'connected'" class="px-6 py-12 text-center">
         <template v-if="isSharedMode">
           <p class="text-sm font-medium text-slate-900">
@@ -516,6 +559,10 @@ function handleImport() {
         </template>
       </div>
 
+      <div v-else-if="isFetching && tickets.length === 0" class="p-4">
+        <TableSkeleton :rows="8" caption="Loading Jira tickets..." />
+      </div>
+
       <div v-else-if="filteredTickets.length === 0" class="px-6 py-12 text-center">
         <p class="text-sm font-medium text-slate-900">No Jira tickets match the current filters</p>
         <p class="mt-1 text-sm text-slate-500">
@@ -523,7 +570,7 @@ function handleImport() {
         </p>
       </div>
 
-      <div v-else class="overflow-x-auto">
+      <div v-else class="overflow-x-auto rounded-t-lg">
         <div
           v-if="isLoadingMore"
           class="flex items-center gap-2 border-b border-slate-200 bg-indigo-50/60 px-3.5 py-2 text-xs text-indigo-800"
@@ -578,7 +625,7 @@ function handleImport() {
 
           <tbody class="divide-y divide-slate-100 bg-white">
             <tr
-              v-for="ticket in filteredTickets"
+              v-for="ticket in paginatedTickets"
               :key="ticket.key"
               :class="[
                 'transition-colors',
@@ -670,6 +717,17 @@ function handleImport() {
           </tbody>
         </table>
       </div>
+
+      <TablePagination
+        v-if="session.status === 'connected' && filteredTickets.length > 0"
+        :total-items="filteredTickets.length"
+        :current-page="currentPage"
+        :page-size="pageSize"
+        :disabled="isGloballyLocked || isFetching"
+        item-label="tickets"
+        @update:current-page="(page) => (currentPage = page)"
+        @update:page-size="(size) => (pageSize = size)"
+      />
     </div>
   </div>
 </template>

@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { JiraSessionService, type JiraExtensionTransport } from '../services/jiraSessionService'
+import {
+  JIRA_TICKET_CACHE_KEY,
+  JIRA_TICKET_CACHE_TTL_MS,
+} from '../services/storageService'
 import { createReportStore } from '../stores/useReportStore'
 import type { JiraMetadata, JiraSessionInfo, JiraTicket } from '../types/report'
 import { buildDirectOneDriveSheetUrl } from '../utils/fileName'
@@ -686,5 +690,91 @@ describe('useReportStore', () => {
     expect(store.restorePreviousRecordTime(r1.id)).toBe(true)
     expect(store.records.value.find((r) => r.id === r1.id)?.minutes).toBe(45)
     store.dispose()
+  })
+
+  it('caches fetched Jira tickets across reload, refreshes on demand, and refetches after TTL expiry', async () => {
+    const storage = createMemoryStorage()
+    let callCount = 0
+    const fetchTicketsPage = vi.fn(async () => {
+      callCount++
+      return {
+        tickets: [
+          {
+            key: `MSS-50${callCount}`,
+            summary: `Cached ticket v${callCount}`,
+            space: 'MSS Service Desk',
+            spaceKey: 'MSS',
+            company: 'Client A',
+            reporter: 'Alex',
+            assignee: 'Marcus',
+            status: 'Open',
+            serviceType: 'Incident',
+            category: 'Network',
+            subCategory: 'Latency',
+            application: '',
+            priority: 'Medium',
+            updatedAt: '2026-12-25T00:00:00Z',
+            loggedMinutes: 15,
+          },
+        ],
+        nextPageToken: null,
+        isLast: true,
+        activeJql: '',
+        companyScoped: false,
+      }
+    })
+
+    const makeService = () =>
+      new JiraSessionService({
+        async getSession() {
+          return {
+            status: 'connected',
+            userDisplayName: 'Test User',
+            siteUrl: 'https://test.atlassian.net',
+          }
+        },
+        async fetchMetadata() {
+          return {
+            spaces: [{ key: 'MSS', name: 'MSS Service Desk' }],
+            companies: ['Client A'],
+          }
+        },
+        async fetchTickets() {
+          return []
+        },
+        fetchTicketsPage,
+      })
+
+    // First load fetches from Jira and saves to local cache
+    const store1 = createReportStore({ storage, jiraService: makeService() })
+    await store1.checkJiraSession()
+    expect(fetchTicketsPage).toHaveBeenCalledTimes(1)
+    expect(store1.jiraTickets.value.map((t) => t.key)).toEqual(['MSS-501'])
+    store1.dispose()
+
+    // Reload within TTL hydrates immediately from cache without fetching Jira again
+    const store2 = createReportStore({ storage, jiraService: makeService() })
+    await store2.checkJiraSession()
+    expect(fetchTicketsPage).toHaveBeenCalledTimes(1)
+    expect(store2.jiraTickets.value.map((t) => t.key)).toEqual(['MSS-501'])
+
+    // Manual refresh bypasses cache and overwrites it with fresh Jira results
+    await store2.refreshJiraTickets()
+    expect(fetchTicketsPage).toHaveBeenCalledTimes(2)
+    expect(store2.jiraTickets.value.map((t) => t.key)).toEqual(['MSS-502'])
+    store2.dispose()
+
+    // Simulate cache entry older than TTL -> next load refetches from Jira
+    const rawCache = storage.getItem(JIRA_TICKET_CACHE_KEY)
+    expect(rawCache).not.toBeNull()
+    const parsedCache = JSON.parse(rawCache!)
+    parsedCache.savedAt = Date.now() - JIRA_TICKET_CACHE_TTL_MS - 1_000
+    storage.setItem(JIRA_TICKET_CACHE_KEY, JSON.stringify(parsedCache))
+
+    const store3 = createReportStore({ storage, jiraService: makeService() })
+    await store3.checkJiraSession()
+    expect(fetchTicketsPage).toHaveBeenCalledTimes(3)
+    expect(store3.jiraTickets.value.map((t) => t.key)).toEqual(['MSS-503'])
+    store3.dispose()
   })
 })

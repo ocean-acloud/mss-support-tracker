@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { Menu, MenuButton, MenuItem, MenuItems } from '@headlessui/vue'
 import { ExternalLink, Pencil, Play, Plus, RotateCcw, Square, Ticket, Trash2, Undo2 } from 'lucide-vue-next'
-import { nextTick, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { type SupportRecord } from '../types/report'
 import { dateOnlyOf, formatMonthLabel, recordCreatedIso } from '../utils/month'
 import { formatElapsedSeconds, formatMinutes, parseTimeInput } from '../utils/time'
+import TablePagination from './TablePagination.vue'
 
 const props = defineProps<{
   records: SupportRecord[]
@@ -40,6 +41,37 @@ const emit = defineEmits<{
 const inlineEditingId = ref<string | null>(null)
 const inlineTimeValue = ref('')
 const inlineInputRef = ref<HTMLInputElement | null>(null)
+
+const currentPage = ref(1)
+const pageSize = ref<number>(25)
+
+const totalPages = computed(() =>
+  pageSize.value <= 0 ? 1 : Math.max(1, Math.ceil(props.records.length / pageSize.value)),
+)
+
+const pageStartIndex = computed(() => {
+  if (pageSize.value <= 0) return 0
+  const safePage = Math.min(Math.max(1, currentPage.value), totalPages.value)
+  return (safePage - 1) * pageSize.value
+})
+
+const paginatedRecords = computed(() => {
+  if (pageSize.value <= 0) return props.records
+  return props.records.slice(pageStartIndex.value, pageStartIndex.value + pageSize.value)
+})
+
+watch([() => props.selectedMonth, () => props.isSharedMode], () => {
+  currentPage.value = 1
+})
+
+watch([() => props.records.length, pageSize], () => {
+  if (currentPage.value > totalPages.value) {
+    currentPage.value = totalPages.value
+  }
+  if (currentPage.value < 1) {
+    currentPage.value = 1
+  }
+})
 
 const resetMenuPos = ref<{ top: number; bottom: number; right: number; openUp: boolean }>({
   top: 0,
@@ -124,7 +156,7 @@ function resolveTicketLink(record: SupportRecord): string {
 </script>
 
 <template>
-  <div class="overflow-hidden rounded-lg border border-slate-200 bg-white">
+  <div class="rounded-lg border border-slate-200 bg-white">
     <div v-if="records.length === 0" class="px-6 py-14 text-center">
       <template v-if="selectedMonth && selectedMonth !== 'ALL' && (totalRecordCount ?? 0) > 0">
         <p class="text-sm font-medium text-slate-900">
@@ -176,7 +208,7 @@ function resolveTicketLink(record: SupportRecord): string {
       </template>
     </div>
 
-    <div v-else class="overflow-x-auto">
+    <div v-else class="overflow-x-auto rounded-t-lg">
       <table class="w-full divide-y divide-slate-200 text-left text-sm">
         <thead class="bg-slate-50">
           <tr>
@@ -230,7 +262,7 @@ function resolveTicketLink(record: SupportRecord): string {
 
         <tbody class="divide-y divide-slate-100 bg-white">
           <tr
-            v-for="(record, idx) in records"
+            v-for="(record, idx) in paginatedRecords"
             :key="record.id"
             :class="[
               'group transition-colors',
@@ -252,7 +284,7 @@ function resolveTicketLink(record: SupportRecord): string {
                 ]"
               >
                 <div class="flex w-11 shrink-0 items-center justify-center px-2 py-2.5 text-center text-xs font-medium text-slate-500 tabular-nums">
-                  {{ idx + 1 }}
+                  {{ pageStartIndex + idx + 1 }}
                 </div>
                 <div class="flex w-28 shrink-0 items-center whitespace-nowrap border-l border-slate-100 px-2.5 py-2.5 font-mono text-xs font-medium text-slate-700">
                   <a
@@ -566,5 +598,16 @@ function resolveTicketLink(record: SupportRecord): string {
         </tfoot>
       </table>
     </div>
+
+    <TablePagination
+      v-if="records.length > 0"
+      :total-items="records.length"
+      :current-page="currentPage"
+      :page-size="pageSize"
+      :disabled="isGloballyLocked"
+      item-label="records"
+      @update:current-page="(page) => (currentPage = page)"
+      @update:page-size="(size) => (pageSize = size)"
+    />
   </div>
 </template>

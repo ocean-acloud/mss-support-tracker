@@ -7,6 +7,7 @@ import JiraSessionBanner from './components/JiraSessionBanner.vue'
 import MonthSelect from './components/MonthSelect.vue'
 import ReportTable from './components/ReportTable.vue'
 import SummaryStrip from './components/SummaryStrip.vue'
+import TableSkeleton from './components/TableSkeleton.vue'
 import ToastContainer from './components/ToastContainer.vue'
 
 const AnalyticsPanel = defineAsyncComponent(() => import('./components/AnalyticsPanel.vue'))
@@ -383,12 +384,12 @@ function handleOpenSharedSheet() {
         store.isGloballyLocked.value ? 'pointer-events-none select-none opacity-50' : '',
       ]"
     >
-      <div
+      <TableSkeleton
         v-if="!store.isSharedMode.value && (store.jiraSession.value.status === 'idle' || store.jiraSession.value.status === 'checking')"
-        class="mx-auto max-w-md rounded-lg border border-slate-200 bg-white p-8 text-center"
-      >
-        <p class="text-sm font-medium text-slate-800">Verifying Jira browser extension...</p>
-      </div>
+        :show-summary="true"
+        :rows="6"
+        caption="Verifying Jira browser extension..."
+      />
 
       <div
         v-else-if="!store.isSharedMode.value && !isMainPageExtensionReady"
@@ -458,12 +459,12 @@ function handleOpenSharedSheet() {
         </form>
       </div>
 
-      <div
+      <TableSkeleton
         v-else-if="store.isSharedMode.value && store.shareStatus.value === 'loading'"
-        class="mx-auto max-w-md rounded-lg border border-slate-200 bg-white p-8 text-center"
-      >
-        <p class="text-sm font-medium text-slate-800">Loading shared report...</p>
-      </div>
+        :show-summary="true"
+        :rows="6"
+        caption="Loading shared report..."
+      />
 
       <div
         v-else-if="store.isSharedMode.value && store.shareStatus.value === 'passcode_required'"

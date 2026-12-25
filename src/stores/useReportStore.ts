@@ -36,8 +36,11 @@ import {
   type SharedReportSnapshot,
 } from '../services/shareService'
 import {
+  clearCachedJiraTickets,
   createDefaultReport,
+  loadCachedJiraTickets,
   loadPersistedState,
+  saveCachedJiraTickets,
   savePersistedState,
 } from '../services/storageService'
 import {
@@ -1453,7 +1456,19 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     }
   }
 
-  async function loadJiraTicketsStreaming(options?: { companyScope?: string }): Promise<void> {
+  function buildJiraTicketCacheKey(
+    siteUrl: string | undefined,
+    spaceKey: string | undefined,
+    dateRange: JiraDateRange,
+    company: string | undefined,
+  ): string {
+    return `${(siteUrl || '').trim().toLowerCase()}::${spaceKey || 'ALL'}::${dateRange}::${(company || 'ALL').trim().toLowerCase()}`
+  }
+
+  async function loadJiraTicketsStreaming(options?: {
+    companyScope?: string
+    forceRefresh?: boolean
+  }): Promise<void> {
     const gen = ++jiraFetchGeneration
     isLoadingMoreJira.value = false
 
@@ -1461,6 +1476,21 @@ export function createReportStore(options: ReportStoreOptions = {}) {
     const dateRange = jiraDateRange.value
     const rawCompany = (options?.companyScope ?? jiraCompanyScope.value).trim()
     const company = rawCompany && rawCompany !== 'ALL' ? rawCompany : undefined
+    const cacheKey = buildJiraTicketCacheKey(jiraSession.value.siteUrl, spaceKey, dateRange, company)
+
+    if (!options?.forceRefresh) {
+      const cached = loadCachedJiraTickets(cacheKey, storage)
+      if (cached) {
+        jiraTickets.value = cached.tickets
+        rememberDiscoveredJiraCompanies(extractCompaniesFromTickets(cached.tickets))
+        syncImportedRecordCategories(cached.tickets)
+        if (cached.isCompleteUnfiltered) {
+          lastCompleteFetchKey = `${spaceKey || 'ALL'}::${dateRange}::ALL`
+        }
+        locks.isFetchingJira = false
+        return
+      }
+    }
 
     let firstPage: Awaited<ReturnType<typeof jiraService.fetchTicketsPage>>
     locks.isFetchingJira = true
@@ -1474,6 +1504,10 @@ export function createReportStore(options: ReportStoreOptions = {}) {
       jiraTickets.value = firstPage.tickets
       rememberDiscoveredJiraCompanies(extractCompaniesFromTickets(firstPage.tickets))
       syncImportedRecordCategories(firstPage.tickets)
+      const isCompletePage1 =
+        (!firstPage.companyScoped || !company) &&
+        (firstPage.isLast || !firstPage.nextPageToken)
+      saveCachedJiraTickets(cacheKey, firstPage.tickets, isCompletePage1, storage)
     } catch (ticketErr) {
       if (gen !== jiraFetchGeneration) return
       const msg =
@@ -1531,7 +1565,16 @@ export function createReportStore(options: ReportStoreOptions = {}) {
             syncImportedRecordCategories(added)
           }
 
-          if (pageRes.isLast || !pageRes.nextPageToken || pageRes.tickets.length === 0) {
+          const reachedEnd =
+            pageRes.isLast || !pageRes.nextPageToken || pageRes.tickets.length === 0
+          saveCachedJiraTickets(
+            cacheKey,
+            jiraTickets.value,
+            reachedEnd && canMarkCompleteUnfiltered,
+            storage,
+          )
+
+          if (reachedEnd) {
             if (canMarkCompleteUnfiltered) {
               lastCompleteFetchKey = `${spaceKey || 'ALL'}::${dateRange}::ALL`
             }
@@ -1767,12 +1810,12 @@ export function createReportStore(options: ReportStoreOptions = {}) {
           // Run Page 1 ticket fetch first so "Reading Jira session..." clears immediately
           // without competing for Chrome's 6 connections/origin with metadata calls.
           handedOffToStream = true
-          await loadJiraTicketsStreaming()
+          await loadJiraTicketsStreaming({ forceRefresh: Boolean(options?.forceRefresh) })
           await loadMeta()
         } else {
           await loadMeta()
           handedOffToStream = true
-          await loadJiraTicketsStreaming()
+          await loadJiraTicketsStreaming({ forceRefresh: Boolean(options?.forceRefresh) })
         }
       } else {
         jiraFetchGeneration++
@@ -1800,6 +1843,7 @@ export function createReportStore(options: ReportStoreOptions = {}) {
 
   async function refreshJiraTickets(): Promise<void> {
     if (locks.isFetchingJira) return
+    clearCachedJiraTickets(storage)
     lastCompleteFetchKey = ''
     await checkJiraSession({ forceRefresh: true })
   }
