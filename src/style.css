@@ -2,6 +2,39 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
+  :root {
+    --sticky-time-w: 6.5rem;
+    --sticky-header-bg: #f8fafc;
+    --sticky-left-bg: #ffffff;
+    --sticky-left-hover-bg: #f8fafc;
+    --sticky-left-active-bg: #eef2ff;
+    --sticky-time-bg: #eef2ff;
+    --sticky-time-active-bg: #e0e7ff;
+    --sticky-actions-bg: #ffffff;
+    --sticky-actions-hover-bg: #f8fafc;
+    --sticky-actions-active-bg: #eef2ff;
+    --sticky-divider: #e2e8f0;
+  }
+
+  @media (min-width: 640px) {
+    :root {
+      --sticky-time-w: 7rem;
+    }
+  }
+
+  html.dark {
+    --sticky-header-bg: #172033;
+    --sticky-left-bg: #131b2b;
+    --sticky-left-hover-bg: #1e293b;
+    --sticky-left-active-bg: #1c2440;
+    --sticky-time-bg: #18203a;
+    --sticky-time-active-bg: #1f294d;
+    --sticky-actions-bg: #131b2b;
+    --sticky-actions-hover-bg: #1e293b;
+    --sticky-actions-active-bg: #1c2440;
+    --sticky-divider: #283548;
+  }
+
   html {
     font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   }
@@ -268,4 +301,89 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Full-height opaque backgrounds directly on sticky <th>/<td> cells so multi-line rows never bleed through */
+.sticky-left-th {
+  background-color: var(--sticky-header-bg);
+}
+
+.sticky-left-td {
+  background-color: var(--sticky-left-bg);
+}
+
+.group:hover .sticky-left-td {
+  background-color: var(--sticky-left-hover-bg);
+}
+
+.sticky-left-td-active {
+  background-color: var(--sticky-left-active-bg);
+}
+
+.sticky-right-th {
+  background-image: linear-gradient(
+    to right,
+    var(--sticky-time-bg) 0,
+    var(--sticky-time-bg) var(--sticky-time-w),
+    var(--sticky-divider) var(--sticky-time-w),
+    var(--sticky-divider) calc(var(--sticky-time-w) + 1px),
+    var(--sticky-header-bg) calc(var(--sticky-time-w) + 1px),
+    var(--sticky-header-bg) 100%
+  );
+}
+
+.sticky-right-tfoot {
+  background-image: linear-gradient(
+    to right,
+    var(--sticky-time-active-bg) 0,
+    var(--sticky-time-active-bg) var(--sticky-time-w),
+    var(--sticky-divider) var(--sticky-time-w),
+    var(--sticky-divider) calc(var(--sticky-time-w) + 1px),
+    var(--sticky-header-bg) calc(var(--sticky-time-w) + 1px),
+    var(--sticky-header-bg) 100%
+  );
+}
+
+.sticky-right-td {
+  background-image: linear-gradient(
+    to right,
+    var(--sticky-time-bg) 0,
+    var(--sticky-time-bg) var(--sticky-time-w),
+    var(--sticky-divider) var(--sticky-time-w),
+    var(--sticky-divider) calc(var(--sticky-time-w) + 1px),
+    var(--sticky-actions-bg) calc(var(--sticky-time-w) + 1px),
+    var(--sticky-actions-bg) 100%
+  );
+}
+
+.group:hover .sticky-right-td {
+  background-image: linear-gradient(
+    to right,
+    var(--sticky-time-bg) 0,
+    var(--sticky-time-bg) var(--sticky-time-w),
+    var(--sticky-divider) var(--sticky-time-w),
+    var(--sticky-divider) calc(var(--sticky-time-w) + 1px),
+    var(--sticky-actions-hover-bg) calc(var(--sticky-time-w) + 1px),
+    var(--sticky-actions-hover-bg) 100%
+  );
+}
+
+.sticky-right-td-active {
+  background-image: linear-gradient(
+    to right,
+    var(--sticky-time-active-bg) 0,
+    var(--sticky-time-active-bg) var(--sticky-time-w),
+    var(--sticky-divider) var(--sticky-time-w),
+    var(--sticky-divider) calc(var(--sticky-time-w) + 1px),
+    var(--sticky-actions-active-bg) calc(var(--sticky-time-w) + 1px),
+    var(--sticky-actions-active-bg) 100%
+  );
+}
+
+.sticky-right-readonly {
+  background-color: var(--sticky-time-bg);
+}
+
+.sticky-right-readonly-active {
+  background-color: var(--sticky-time-active-bg);
 }
