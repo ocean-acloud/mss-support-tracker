@@ -177,44 +177,49 @@ function resolveTicketLink(record: SupportRecord): string {
     </div>
 
     <div v-else class="overflow-x-auto">
-      <table class="w-max min-w-full divide-y divide-slate-200 text-left text-sm">
+      <table class="w-full divide-y divide-slate-200 text-left text-sm">
         <thead class="bg-slate-50">
           <tr>
-            <th scope="col" class="w-14 whitespace-nowrap px-3.5 py-2.5 text-center text-xs font-semibold uppercase tracking-wide text-slate-600">
-              No.
+            <!-- Single Sticky Left Column: No. | Ticket No | Created (zero subpixel seam) -->
+            <th scope="col" class="sticky left-0 z-10 p-0">
+              <div class="sticky-left-header flex items-stretch border-r border-slate-200 bg-slate-50">
+                <div class="flex w-11 shrink-0 items-center justify-center whitespace-nowrap px-2 py-2.5 text-center text-xs font-semibold uppercase tracking-wide text-slate-600">
+                  No.
+                </div>
+                <div class="flex w-28 shrink-0 items-center whitespace-nowrap border-l border-slate-200 px-2.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
+                  Ticket No
+                </div>
+                <div class="flex w-24 shrink-0 items-center whitespace-nowrap border-l border-slate-200 px-2.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
+                  Created
+                </div>
+              </div>
             </th>
-            <th scope="col" class="whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
+            <th scope="col" class="whitespace-nowrap px-2.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
               Service Type
             </th>
-            <th scope="col" class="whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
+            <th scope="col" class="whitespace-nowrap px-2.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
               Category
             </th>
-            <th scope="col" class="whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
+            <th scope="col" class="whitespace-nowrap px-2.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
               Sub-Category
             </th>
-            <th scope="col" class="whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
+            <th scope="col" class="px-2.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
               Task Description
             </th>
-            <th scope="col" class="whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
-              Item / Application
+            <th scope="col" class="whitespace-nowrap px-2.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
+              Item / App
             </th>
-            <th scope="col" class="whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
+            <th scope="col" class="whitespace-nowrap px-2.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
               Engineer
-            </th>
-            <th scope="col" class="whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
-              Ticket No
-            </th>
-            <th scope="col" class="whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
-              Created
             </th>
             <th scope="col" class="sticky right-0 z-10 p-0">
               <div class="flex items-stretch">
-                <div class="sticky-time-cell flex w-36 shrink-0 items-center justify-end whitespace-nowrap border-l border-indigo-200 bg-indigo-50 px-3.5 py-2.5 text-right text-xs font-semibold uppercase tracking-wide text-indigo-800">
-                  Time Spent (h:mm)
+                <div class="sticky-time-cell flex w-28 shrink-0 items-center justify-end whitespace-nowrap border-l border-indigo-200 bg-indigo-50 px-3 py-2.5 text-right text-xs font-semibold uppercase tracking-wide text-indigo-800 sm:w-32">
+                  Time Spent
                 </div>
                 <div
                   v-if="!isReadOnly"
-                  class="sticky-actions-header flex w-[236px] shrink-0 items-center justify-end whitespace-nowrap border-l border-slate-200 bg-slate-50 px-3 py-2.5 text-right text-xs font-semibold uppercase tracking-wide text-slate-600"
+                  class="sticky-actions-header flex w-[232px] shrink-0 items-center justify-end whitespace-nowrap border-l border-slate-200 bg-slate-50 px-3 py-2.5 text-right text-xs font-semibold uppercase tracking-wide text-slate-600"
                 >
                   Timer &amp; Actions
                 </div>
@@ -236,13 +241,41 @@ function resolveTicketLink(record: SupportRecord): string {
                   : 'hover:bg-slate-50',
             ]"
           >
-            <!-- 1. No. -->
-            <td class="whitespace-nowrap px-3.5 py-3 text-center text-xs font-medium text-slate-500 tabular-nums">
-              {{ idx + 1 }}
+            <!-- Single Sticky Left Column: No. | Ticket No | Created -->
+            <td class="sticky left-0 z-10 p-0">
+              <div
+                :class="[
+                  'flex h-full items-stretch border-r border-slate-200',
+                  editingRecordId === record.id || record.timerStartedAt !== null
+                    ? 'sticky-left-cell-active bg-indigo-50'
+                    : 'sticky-left-cell bg-white group-hover:bg-slate-50',
+                ]"
+              >
+                <div class="flex w-11 shrink-0 items-center justify-center px-2 py-2.5 text-center text-xs font-medium text-slate-500 tabular-nums">
+                  {{ idx + 1 }}
+                </div>
+                <div class="flex w-28 shrink-0 items-center whitespace-nowrap border-l border-slate-100 px-2.5 py-2.5 font-mono text-xs font-medium text-slate-700">
+                  <a
+                    v-if="record.ticketNo && resolveTicketLink(record)"
+                    :href="resolveTicketLink(record)"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="inline-flex items-center gap-1 text-indigo-600 hover:text-indigo-700 hover:underline"
+                    :title="`Open ${record.ticketNo} in Jira`"
+                  >
+                    <span class="truncate">{{ record.ticketNo }}</span>
+                    <ExternalLink class="h-3 w-3 shrink-0" aria-hidden="true" />
+                  </a>
+                  <span v-else class="truncate">{{ record.ticketNo || '—' }}</span>
+                </div>
+                <div class="flex w-24 shrink-0 items-center whitespace-nowrap border-l border-slate-100 px-2.5 py-2.5 text-xs text-slate-600 tabular-nums">
+                  {{ dateOnlyOf(recordCreatedIso(record)) || '—' }}
+                </div>
+              </div>
             </td>
 
-            <!-- 2. Service Type -->
-            <td class="whitespace-nowrap px-3.5 py-3">
+            <!-- Service Type -->
+            <td class="px-2.5 py-2.5">
               <span
                 v-if="record.serviceType"
                 class="inline-flex items-center rounded border border-slate-200 bg-white px-2 py-0.5 text-xs font-medium text-slate-700"
@@ -252,8 +285,8 @@ function resolveTicketLink(record: SupportRecord): string {
               <span v-else class="text-slate-400">—</span>
             </td>
 
-            <!-- 3. Category -->
-            <td class="whitespace-nowrap px-3.5 py-3">
+            <!-- Category -->
+            <td class="px-2.5 py-2.5">
               <span
                 v-if="record.category"
                 class="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-medium text-slate-700"
@@ -263,8 +296,8 @@ function resolveTicketLink(record: SupportRecord): string {
               <span v-else class="text-slate-400">—</span>
             </td>
 
-            <!-- 3. Sub-Category -->
-            <td class="whitespace-nowrap px-3.5 py-3 text-slate-700">
+            <!-- Sub-Category -->
+            <td class="px-2.5 py-2.5 text-slate-700">
               <span
                 v-if="record.subCategory"
                 class="inline-flex items-center rounded border border-slate-200 bg-white px-2 py-0.5 text-xs font-medium text-slate-600"
@@ -274,62 +307,40 @@ function resolveTicketLink(record: SupportRecord): string {
               <span v-else class="text-slate-400">—</span>
             </td>
 
-            <!-- 4. Task Description -->
-            <td class="whitespace-nowrap px-3.5 py-3 text-slate-900">
+            <!-- Task Description (wraps cleanly to keep table compact) -->
+            <td class="min-w-[200px] max-w-[360px] whitespace-normal break-words px-2.5 py-2.5 leading-snug text-slate-900">
               {{ record.taskDescription }}
             </td>
 
-            <!-- 5. Item / Application (Type & Save directly in edit mode) -->
-            <td class="whitespace-nowrap px-3.5 py-2.5">
-              <span v-if="isReadOnly" class="text-sm text-slate-800">
+            <!-- Item / Application (compact input in edit mode) -->
+            <td class="px-2.5 py-2">
+              <span v-if="isReadOnly" class="break-words text-sm text-slate-800">
                 {{ record.itemApplication || '—' }}
               </span>
               <input
                 v-else
                 type="text"
                 :value="record.itemApplication"
-                :size="Math.max(18, (record.itemApplication || '').length + 2)"
                 :disabled="!canEditRecord(record.id)"
-                placeholder="Type item / app..."
+                placeholder="Item / app..."
                 aria-label="Item or Application"
-                class="h-8 w-auto min-w-[180px] rounded-md border border-slate-200 bg-white px-2.5 text-sm text-slate-800 placeholder:text-slate-400 hover:border-slate-300 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:opacity-60"
+                class="h-8 w-36 rounded-md border border-slate-200 bg-white px-2.5 text-sm text-slate-800 placeholder:text-slate-400 hover:border-slate-300 focus:border-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:opacity-60 sm:w-44"
                 @keydown.enter="(e: KeyboardEvent) => (e.target as HTMLInputElement).blur()"
                 @blur="(e: FocusEvent) => handleApplicationCommit(record, e)"
               />
             </td>
 
-            <!-- 5. Engineer -->
-            <td class="whitespace-nowrap px-3.5 py-3 text-slate-700">
+            <!-- Engineer -->
+            <td class="whitespace-nowrap px-2.5 py-2.5 text-slate-700">
               {{ record.engineer || '—' }}
-            </td>
-
-            <!-- 7. Ticket No -->
-            <td class="whitespace-nowrap px-3.5 py-3 font-mono text-xs font-medium text-slate-700">
-              <a
-                v-if="record.ticketNo && resolveTicketLink(record)"
-                :href="resolveTicketLink(record)"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="inline-flex items-center gap-1 text-indigo-600 hover:text-indigo-700 hover:underline"
-                :title="`Open ${record.ticketNo} in Jira`"
-              >
-                <span>{{ record.ticketNo }}</span>
-                <ExternalLink class="h-3 w-3 shrink-0" aria-hidden="true" />
-              </a>
-              <span v-else>{{ record.ticketNo || '—' }}</span>
-            </td>
-
-            <!-- 8. Created -->
-            <td class="whitespace-nowrap px-3.5 py-3 text-xs text-slate-600 tabular-nums">
-              {{ dateOnlyOf(recordCreatedIso(record)) || '—' }}
             </td>
 
             <!-- Single Sticky Right Column: Highlighted Time Spent + Timer & Actions (zero subpixel seam) -->
             <td class="sticky right-0 z-10 p-0">
-              <div class="flex items-stretch">
+              <div class="flex h-full items-stretch">
                 <div
                   :class="[
-                    'flex w-36 shrink-0 items-center justify-end whitespace-nowrap border-l border-indigo-200 px-3.5 py-3 text-right transition-colors',
+                    'flex w-28 shrink-0 items-center justify-end whitespace-nowrap border-l border-indigo-200 px-3 py-2.5 text-right transition-colors sm:w-32',
                     editingRecordId === record.id || record.timerStartedAt !== null
                       ? 'sticky-time-cell-active bg-indigo-100'
                       : 'sticky-time-cell bg-indigo-50',
@@ -380,7 +391,7 @@ function resolveTicketLink(record: SupportRecord): string {
                 <div
                   v-if="!isReadOnly"
                   :class="[
-                    'flex w-[236px] shrink-0 items-center justify-end whitespace-nowrap border-l border-slate-200 px-3 py-2.5 text-right',
+                    'flex w-[232px] shrink-0 items-center justify-end whitespace-nowrap border-l border-slate-200 px-3 py-2 text-right',
                     editingRecordId === record.id || record.timerStartedAt !== null
                       ? 'sticky-actions-cell-active bg-indigo-50'
                       : 'sticky-actions-cell bg-white group-hover:bg-slate-50',
@@ -526,15 +537,17 @@ function resolveTicketLink(record: SupportRecord): string {
 
         <tfoot class="border-t border-slate-200 bg-slate-50">
           <tr>
-            <td colspan="9" class="px-3.5 py-3 text-right text-xs font-semibold uppercase tracking-wide text-slate-600">
+            <td class="sticky left-0 z-10 p-0">
+              <div class="sticky-left-header flex w-[252px] items-center border-r border-slate-200 bg-slate-50 px-3 py-3 text-xs font-medium text-slate-500">
+                {{ records.length }} item{{ records.length === 1 ? '' : 's' }}
+              </div>
+            </td>
+            <td colspan="6" class="px-3 py-3 text-right text-xs font-semibold uppercase tracking-wide text-slate-600">
               Total Support Time
-              <span class="ml-2 font-normal normal-case text-slate-500">
-                ({{ records.length }} item{{ records.length === 1 ? '' : 's' }})
-              </span>
             </td>
             <td class="sticky right-0 z-10 p-0">
               <div class="flex items-stretch">
-                <div class="sticky-time-cell-active flex w-36 shrink-0 items-center justify-end whitespace-nowrap border-l border-indigo-200 bg-indigo-100 px-3.5 py-3 text-right text-sm font-bold text-indigo-900 tabular-nums">
+                <div class="sticky-time-cell-active flex w-28 shrink-0 items-center justify-end whitespace-nowrap border-l border-indigo-200 bg-indigo-100 px-3 py-3 text-right text-sm font-bold text-indigo-900 tabular-nums sm:w-32">
                   {{ totalTimeFormatted }}
                   <span
                     v-if="totalRemainderSeconds > 0"
@@ -545,7 +558,7 @@ function resolveTicketLink(record: SupportRecord): string {
                 </div>
                 <div
                   v-if="!isReadOnly"
-                  class="sticky-actions-header w-[236px] shrink-0 border-l border-slate-200 bg-slate-50 px-3 py-3"
+                  class="sticky-actions-header w-[232px] shrink-0 border-l border-slate-200 bg-slate-50 px-3 py-3"
                 />
               </div>
             </td>

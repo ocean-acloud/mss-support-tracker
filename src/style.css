@@ -141,19 +141,23 @@
     background-color: #1f294d;
   }
 
-  html.dark .sticky-actions-header {
+  html.dark .sticky-actions-header,
+  html.dark .sticky-left-header {
     background-color: #172033;
   }
 
-  html.dark .sticky-actions-cell {
+  html.dark .sticky-actions-cell,
+  html.dark .sticky-left-cell {
     background-color: #131b2b;
   }
 
-  html.dark .group:hover .sticky-actions-cell {
+  html.dark .group:hover .sticky-actions-cell,
+  html.dark .group:hover .sticky-left-cell {
     background-color: #1e293b;
   }
 
-  html.dark .sticky-actions-cell-active {
+  html.dark .sticky-actions-cell-active,
+  html.dark .sticky-left-cell-active {
     background-color: #1c2440;
   }
 
