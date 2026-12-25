@@ -156,8 +156,8 @@ function resolveTicketLink(record: SupportRecord): string {
 </script>
 
 <template>
-  <div class="rounded-lg border border-slate-200 bg-white">
-    <div v-if="records.length === 0" class="px-6 py-14 text-center">
+  <div class="flex min-h-[280px] flex-1 flex-col rounded-lg border border-slate-200 bg-white md:min-h-0">
+    <div v-if="records.length === 0" class="flex flex-1 flex-col items-center justify-center px-6 py-14 text-center">
       <template v-if="selectedMonth && selectedMonth !== 'ALL' && (totalRecordCount ?? 0) > 0">
         <p class="text-sm font-medium text-slate-900">
           No support records for {{ formatMonthLabel(selectedMonth) }}
@@ -208,12 +208,12 @@ function resolveTicketLink(record: SupportRecord): string {
       </template>
     </div>
 
-    <div v-else class="overflow-x-auto rounded-t-lg">
+    <div v-else class="min-h-0 flex-1 overflow-auto rounded-t-lg">
       <table class="w-full divide-y divide-slate-200 text-left text-sm">
-        <thead class="bg-slate-50">
+        <thead class="sticky top-0 z-20 bg-slate-50">
           <tr>
             <!-- Single Sticky Left Column: No. | Ticket No | Created (zero subpixel seam) -->
-            <th scope="col" class="sticky left-0 z-10 p-0">
+            <th scope="col" class="sticky left-0 z-30 p-0">
               <div class="sticky-left-header flex items-stretch border-r border-slate-200 bg-slate-50">
                 <div class="flex w-11 shrink-0 items-center justify-center whitespace-nowrap px-2 py-2.5 text-center text-xs font-semibold uppercase tracking-wide text-slate-600">
                   No.
@@ -244,7 +244,7 @@ function resolveTicketLink(record: SupportRecord): string {
             <th scope="col" class="whitespace-nowrap px-2.5 py-2.5 text-xs font-semibold uppercase tracking-wide text-slate-600">
               Engineer
             </th>
-            <th scope="col" class="sticky right-0 z-10 p-0">
+            <th scope="col" class="sticky right-0 z-30 p-0">
               <div class="flex items-stretch">
                 <div class="sticky-time-cell flex w-28 shrink-0 items-center justify-end whitespace-nowrap border-l border-indigo-200 bg-indigo-50 px-3 py-2.5 text-right text-xs font-semibold uppercase tracking-wide text-indigo-800 sm:w-32">
                   Time Spent
@@ -567,9 +567,9 @@ function resolveTicketLink(record: SupportRecord): string {
           </tr>
         </tbody>
 
-        <tfoot class="border-t border-slate-200 bg-slate-50">
+        <tfoot class="sticky bottom-0 z-20 border-t border-slate-200 bg-slate-50">
           <tr>
-            <td class="sticky left-0 z-10 p-0">
+            <td class="sticky left-0 z-30 p-0">
               <div class="sticky-left-header flex w-[252px] items-center border-r border-slate-200 bg-slate-50 px-3 py-3 text-xs font-medium text-slate-500">
                 {{ records.length }} item{{ records.length === 1 ? '' : 's' }}
               </div>
@@ -577,7 +577,7 @@ function resolveTicketLink(record: SupportRecord): string {
             <td colspan="6" class="px-3 py-3 text-right text-xs font-semibold uppercase tracking-wide text-slate-600">
               Total Support Time
             </td>
-            <td class="sticky right-0 z-10 p-0">
+            <td class="sticky right-0 z-30 p-0">
               <div class="flex items-stretch">
                 <div class="sticky-time-cell-active flex w-28 shrink-0 items-center justify-end whitespace-nowrap border-l border-indigo-200 bg-indigo-100 px-3 py-3 text-right text-sm font-bold text-indigo-900 tabular-nums sm:w-32">
                   {{ totalTimeFormatted }}
@@ -601,6 +601,7 @@ function resolveTicketLink(record: SupportRecord): string {
 
     <TablePagination
       v-if="records.length > 0"
+      class="shrink-0"
       :total-items="records.length"
       :current-page="currentPage"
       :page-size="pageSize"

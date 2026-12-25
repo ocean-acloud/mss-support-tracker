@@ -240,9 +240,9 @@ function handleImport() {
 </script>
 
 <template>
-  <div class="space-y-4">
+  <div class="flex min-h-0 flex-1 flex-col gap-3">
     <!-- Filter Toolbar -->
-    <div class="rounded-lg border border-slate-200 bg-white p-4">
+    <div class="shrink-0 rounded-lg border border-slate-200 bg-white p-3.5">
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <!-- Search -->
         <div>
@@ -517,8 +517,8 @@ function handleImport() {
     </div>
 
     <!-- Ticket List or Session Fallback -->
-    <div class="rounded-lg border border-slate-200 bg-white">
-      <div v-if="session.status !== 'connected'" class="px-6 py-12 text-center">
+    <div class="flex min-h-[280px] flex-1 flex-col rounded-lg border border-slate-200 bg-white md:min-h-0">
+      <div v-if="session.status !== 'connected'" class="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
         <template v-if="isSharedMode">
           <p class="text-sm font-medium text-slate-900">
             Jira Extension is Optional for Shared Reports
@@ -559,27 +559,33 @@ function handleImport() {
         </template>
       </div>
 
-      <div v-else-if="isFetching && tickets.length === 0" class="p-4">
+      <div v-else-if="isFetching && tickets.length === 0" class="min-h-0 flex-1 overflow-y-auto p-4">
         <TableSkeleton :rows="8" caption="Loading Jira tickets..." />
       </div>
 
-      <div v-else-if="filteredTickets.length === 0" class="px-6 py-12 text-center">
+      <div v-else-if="filteredTickets.length === 0" class="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
         <p class="text-sm font-medium text-slate-900">No Jira tickets match the current filters</p>
         <p class="mt-1 text-sm text-slate-500">
           Adjust Space, Company, Reporter, Status, or search criteria.
         </p>
       </div>
 
-      <div v-else class="overflow-x-auto rounded-t-lg">
+      <template v-else>
         <div
           v-if="isLoadingMore"
-          class="flex items-center gap-2 border-b border-slate-200 bg-indigo-50/60 px-3.5 py-2 text-xs text-indigo-800"
+          class="flex shrink-0 items-center gap-2 rounded-t-lg border-b border-slate-200 bg-indigo-50/60 px-3.5 py-2 text-xs text-indigo-800"
         >
           <RefreshCw class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           <span>Showing {{ tickets.length }} tickets so far &mdash; loading older pages in background...</span>
         </div>
-        <table class="min-w-full divide-y divide-slate-200 text-left text-sm">
-          <thead class="bg-slate-50">
+        <div
+          :class="[
+            'min-h-0 flex-1 overflow-auto',
+            isLoadingMore ? '' : 'rounded-t-lg',
+          ]"
+        >
+          <table class="min-w-full divide-y divide-slate-200 text-left text-sm">
+            <thead class="sticky top-0 z-10 bg-slate-50">
             <tr>
               <th scope="col" class="w-10 px-3.5 py-2.5">
                 <span class="sr-only">Select</span>
@@ -716,10 +722,12 @@ function handleImport() {
             </tr>
           </tbody>
         </table>
-      </div>
+        </div>
+      </template>
 
       <TablePagination
         v-if="session.status === 'connected' && filteredTickets.length > 0"
+        class="shrink-0"
         :total-items="filteredTickets.length"
         :current-page="currentPage"
         :page-size="pageSize"

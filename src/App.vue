@@ -331,7 +331,7 @@ function handleOpenSharedSheet() {
 </script>
 
 <template>
-  <div class="min-h-screen bg-slate-50 text-slate-900">
+  <div class="flex min-h-dvh flex-col bg-slate-50 text-slate-900 md:h-dvh md:overflow-hidden">
     <AppHeader
       :reports="store.reports.value"
       :active-report="store.activeReport.value"
@@ -380,7 +380,7 @@ function handleOpenSharedSheet() {
       :inert="store.isGloballyLocked.value"
       :aria-busy="store.isGloballyLocked.value"
       :class="[
-        'w-full space-y-5 px-4 py-6 transition-opacity duration-150 sm:px-6 lg:px-8',
+        'flex min-h-0 flex-1 flex-col gap-4 w-full px-4 py-4 transition-opacity duration-150 sm:px-6 md:overflow-hidden lg:px-8',
         store.isGloballyLocked.value ? 'pointer-events-none select-none opacity-50' : '',
       ]"
     >
@@ -389,6 +389,7 @@ function handleOpenSharedSheet() {
         :show-summary="true"
         :rows="6"
         caption="Verifying Jira browser extension..."
+        class="min-h-0 flex-1 overflow-y-auto"
       />
 
       <div
@@ -464,6 +465,7 @@ function handleOpenSharedSheet() {
         :show-summary="true"
         :rows="6"
         caption="Loading shared report..."
+        class="min-h-0 flex-1 overflow-y-auto"
       />
 
       <div
@@ -529,7 +531,7 @@ function handleOpenSharedSheet() {
       </div>
 
       <template v-else>
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div class="flex shrink-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 class="text-lg font-semibold text-slate-900">
               {{ store.activeReport.value.title }}
@@ -546,6 +548,7 @@ function handleOpenSharedSheet() {
         </div>
 
       <SummaryStrip
+        class="shrink-0"
         :total-time-formatted="displayedTotalTimeFormatted"
         :total-remainder-seconds="displayedTotalRemainderSeconds"
         :record-count="displayedRecords.length"
@@ -556,8 +559,13 @@ function handleOpenSharedSheet() {
       />
 
       <!-- Shared Mode shows Report & Time Log + Analytics (Jira Tickets remain hidden) -->
-      <TabGroup :selected-index="selectedTab" @change="(idx: number) => (selectedTab = idx)">
-        <TabList class="flex gap-1 border-b border-slate-200">
+      <TabGroup
+        as="div"
+        class="flex min-h-0 flex-1 flex-col"
+        :selected-index="selectedTab"
+        @change="(idx: number) => (selectedTab = idx)"
+      >
+        <TabList class="flex shrink-0 gap-1 border-b border-slate-200">
           <Tab v-slot="{ selected }" as="template">
             <button
               type="button"
@@ -615,8 +623,8 @@ function handleOpenSharedSheet() {
           </Tab>
         </TabList>
 
-        <TabPanels class="mt-4">
-          <TabPanel class="focus:outline-none">
+        <TabPanels class="mt-3 flex min-h-0 flex-1 flex-col">
+          <TabPanel class="flex min-h-0 flex-1 flex-col focus:outline-none">
             <ReportTable
               :records="displayedRecords"
               :total-time-formatted="displayedTotalTimeFormatted"
@@ -646,7 +654,7 @@ function handleOpenSharedSheet() {
             />
           </TabPanel>
 
-          <TabPanel v-if="!store.isSharedMode.value" class="focus:outline-none">
+          <TabPanel v-if="!store.isSharedMode.value" class="flex min-h-0 flex-1 flex-col focus:outline-none">
             <JiraImportPanel
               :session="store.jiraSession.value"
               :tickets="store.jiraTickets.value"
@@ -670,7 +678,7 @@ function handleOpenSharedSheet() {
             />
           </TabPanel>
 
-          <TabPanel class="focus:outline-none">
+          <TabPanel class="min-h-0 flex-1 focus:outline-none md:overflow-y-auto md:pr-1">
             <AnalyticsPanel
               :records="store.records.value"
               :selected-month="selectedMonth"

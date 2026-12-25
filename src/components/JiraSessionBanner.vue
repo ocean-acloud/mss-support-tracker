@@ -37,7 +37,7 @@ const currentRangeLabel = computed(
   <section
     aria-label="Jira session status"
     :class="[
-      'border-b px-4 py-2.5 transition-opacity duration-150 sm:px-6 lg:px-8',
+      'shrink-0 border-b px-4 py-2.5 transition-opacity duration-150 sm:px-6 lg:px-8',
       session.status === 'connected'
         ? 'border-slate-200 bg-white'
         : 'border-amber-200 bg-amber-50/70',
